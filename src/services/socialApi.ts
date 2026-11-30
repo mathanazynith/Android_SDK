@@ -228,9 +228,20 @@ export const connectionsAPI = {
       `/connections/users/${userId}/follow/`,
     ),
   unfollow: (userId: number) =>
-    api.delete<ApiEnvelope<{ relationship: ConnectionUser["relationship"] }>>(
+    api.delete<ApiEnvelope<{
+      relationship: ConnectionUser["relationship"];
+      followers_count: number;
+      following_count: number;
+    }>>(
       `/connections/users/${userId}/follow/`,
     ),
+  removeFollower: (userId: number) =>
+    api.delete<ApiEnvelope<{
+      relationship: ConnectionUser["relationship"];
+      follows_you: boolean;
+      followers_count: number;
+      following_count: number;
+    }>>(`/connections/followers/${userId}/`),
 };
 
 export const socialAPI = {

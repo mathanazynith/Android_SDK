@@ -65,16 +65,18 @@ export function AnchoredMoreButton({
 }) {
   const buttonRef = useRef<View>(null);
   return (
-    <View ref={buttonRef} collapsable={false}>
-      <TouchableOpacity
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        onPress={() => buttonRef.current?.measureInWindow((x, y, width, height) => onPress({ x, y, width, height }))}
-        style={style}
-      >
-        <Ionicons name="ellipsis-horizontal-circle-outline" size={size + 4} color={color} />
-      </TouchableOpacity>
-    </View>
+    <TouchableOpacity
+      ref={buttonRef}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={() => buttonRef.current?.measureInWindow((x, y, width, height) => {
+        if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+        onPress({ x, y, width, height });
+      })}
+      style={style}
+    >
+      <Ionicons name="ellipsis-horizontal-circle-outline" size={size + 4} color={color} />
+    </TouchableOpacity>
   );
 }
 
@@ -94,7 +96,7 @@ export function FeedPostCard({
   isLiking: boolean;
   onLike: () => void;
   onComments: () => void;
-  onDetails: () => void;
+  onDetails: (anchor: { x: number; y: number; width: number; height: number }) => void;
   onShare: () => void;
   onMore: (anchor: { x: number; y: number; width: number; height: number }) => void;
   onAuthorPress: () => void;
@@ -102,6 +104,7 @@ export function FeedPostCard({
   const name = post.author.full_name || post.author.username;
   const distance = Number(post.activity?.distance_km);
   const canSharePost = post.visibility === "PUBLIC" || post.visibility === "ALL";
+  const detailsButtonRef = useRef<View>(null);
   return (
     <View style={[styles.postCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <View style={styles.postHeader}>
@@ -151,6 +154,7 @@ export function FeedPostCard({
             compactPreview
             compactPreviewHeight={168}
             googleMapPreview
+            interactive={false}
           />
         </View>
       ) : null}
@@ -181,7 +185,12 @@ export function FeedPostCard({
         <TouchableOpacity accessibilityRole="button" onPress={onComments} style={styles.actionLink}>
           <Text style={[styles.actionLinkText, { color: colors.primary }]}>Comments</Text>
         </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" onPress={onDetails} style={styles.actionLink}>
+        <TouchableOpacity
+          ref={detailsButtonRef}
+          accessibilityRole="button"
+          onPress={() => detailsButtonRef.current?.measureInWindow((x, y, width, height) => onDetails({ x: x + width / 2, y: y + height / 2, width, height }))}
+          style={styles.actionLink}
+        >
           <Text style={[styles.actionLinkText, { color: colors.primary }]}>Details</Text>
         </TouchableOpacity>
         {canSharePost ? (

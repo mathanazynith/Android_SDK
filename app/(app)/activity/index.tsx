@@ -56,10 +56,9 @@ import {
 } from '../../../src/utils/activityHistoryFilters';
 import {
   formatDistanceFromMeters,
-  formatElevationFromMeters,
   formatPaceFromSecondsPerKm,
 } from '../../../src/utils/activityUnitFormatters';
-import { formatDurationMmSs as formatDuration } from '../../../src/utils/splitFormatters';
+import { formatActivityDuration as formatDuration } from '../../../src/utils/splitFormatters';
 
 const formatActivityType = (activityType: string) =>
   activityType.toLowerCase() === 'walk' ? 'Walk' : 'Run';
@@ -568,7 +567,7 @@ const ActivityCard = memo(function ActivityCard({
         ref={cardContentRef}
         style={[styles.cardContent, styles.cardContentWithMenu]}
         accessibilityRole="button"
-        accessibilityLabel={`${activityName} activity, ${formatDistanceFromMeters(activity.distance, distanceUnit)}, ${formatDuration(duration)}, ${formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)}, elevation gain ${formatElevationFromMeters(activity.elevation_gain, distanceUnit)}, elevation loss ${formatElevationFromMeters(activity.elevation_loss, distanceUnit)}`}
+        accessibilityLabel={`${activityName} activity, ${formatDistanceFromMeters(activity.distance, distanceUnit)}, ${formatDuration(duration)}, ${formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)}`}
         accessibilityHint={selectionMode ? 'Tap to select or deselect this activity for deletion.' : 'Open activity details, or long press to select this activity for deletion.'}
         onPress={handleCardPress}
         onPressIn={() => { longPressHandledRef.current = false; }}
@@ -596,20 +595,6 @@ const ActivityCard = memo(function ActivityCard({
               <Feather name="compass" size={13} color={colors.primary} />
               <Text style={[styles.metricSummaryText, { color: colors.text }]} numberOfLines={1}>
                 {formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)}
-              </Text>
-            </View>
-          </View>
-          <View style={styles.metricSummaryRow}>
-            <View style={styles.metricSummaryItem}>
-              <Feather name="trending-up" size={13} color={colors.primary} />
-              <Text style={[styles.metricSummaryText, { color: colors.text }]} numberOfLines={1}>
-                +{formatElevationFromMeters(activity.elevation_gain, distanceUnit)}
-              </Text>
-            </View>
-            <View style={styles.metricSummaryItem}>
-              <Feather name="trending-down" size={13} color={colors.primary} />
-              <Text style={[styles.metricSummaryText, { color: colors.text }]} numberOfLines={1}>
-                −{formatElevationFromMeters(activity.elevation_loss, distanceUnit)}
               </Text>
             </View>
           </View>
@@ -2422,7 +2407,7 @@ const styles = StyleSheet.create({
   distance: { color: '#35C72B', fontSize: 20, lineHeight: 24, fontWeight: '900', marginTop: 1 },
   metricSummaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },
   metricSummaryItem: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
-  metricSummaryText: { fontSize: 12, lineHeight: 15, fontWeight: '700', flexShrink: 1 },
+  metricSummaryText: { fontSize: 13, lineHeight: 16, fontWeight: '700', flexShrink: 1 },
   mapThumbnailContainer: { position: 'relative', width: '34%', aspectRatio: 1, flexShrink: 0, minWidth: 0, marginLeft: 8, borderRadius: 18, overflow: 'hidden', backgroundColor: '#E5E7EB' },
   mapThumbnailImage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   mapPreviewPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#E5E7EB' },

@@ -70,6 +70,7 @@ interface ActivityRouteMapProps {
   compactPreview?: boolean;
   compactPreviewHeight?: number;
   googleMapPreview?: boolean;
+  interactive?: boolean;
   routeOnly?: boolean;
   onPress?: () => void;
   activityStats?: ActivityMapStats;
@@ -140,6 +141,7 @@ function ActivityRouteMap({
   compactPreview = false,
   compactPreviewHeight = 150,
   googleMapPreview = false,
+  interactive = true,
   routeOnly = false,
   onPress,
   activityStats,
@@ -639,6 +641,7 @@ function ActivityRouteMap({
           provider={PROVIDER_GOOGLE}
           mapType={routeOnly ? 'none' : mapType}
           style={styles.map}
+          pointerEvents={interactive ? 'auto' : 'none'}
           initialRegion={{
             latitude: firstPoint.latitude,
             longitude: firstPoint.longitude,
@@ -646,10 +649,10 @@ function ActivityRouteMap({
             longitudeDelta: 0.015,
           }}
           onMapReady={() => setMapReady(true)}
-          scrollEnabled={!isFullScreenEnabled || googleMapPreview}
-          zoomEnabled={!isFullScreenEnabled || googleMapPreview}
-          pitchEnabled={!isFullScreenEnabled || googleMapPreview}
-          rotateEnabled={!isFullScreenEnabled || googleMapPreview}
+          scrollEnabled={interactive && (!isFullScreenEnabled || googleMapPreview)}
+          zoomEnabled={interactive && (!isFullScreenEnabled || googleMapPreview)}
+          pitchEnabled={interactive && (!isFullScreenEnabled || googleMapPreview)}
+          rotateEnabled={interactive && (!isFullScreenEnabled || googleMapPreview)}
         >
           {(useSavedRouteGroups
             ? smoothedSavedRouteGroups.filter((group) => group.type === 'running')

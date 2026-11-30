@@ -605,6 +605,7 @@ const QuestionField = ({
             racePrediction={racePrediction}
             isRacePredictionLoading={isRacePredictionLoading}
             racePredictionError={racePredictionError}
+            onSelectSuggestedTime={(time) => onCustomChange(id, "time", time)}
           />
         </View>
       );
@@ -818,36 +819,42 @@ export default function QuestionnaireScreen() {
 
       setIsRacePredictionLoading(true);
       setRacePredictionError(null);
-      const answers = [candidate.dateQuestion, candidate.startQuestion, candidate.distanceQuestion, candidate.timeQuestion]
-        .filter((question, index, list): question is Question => Boolean(question) && list.indexOf(question) === index)
-        .map((question) => {
-          const answer = answerFor(question);
-          return {
-            question_id: Number(question.backendId ?? getNumericId(question.id)),
-            value: answer?.value,
-            unit: answer?.unit ?? null,
-            custom_values: answer?.customValues ?? {},
-          };
-        });
+      // Match iOS: send the answerable questions from the current page using
+      // the same shape as answer submission, so backend validators see the
+      // complete temporary page state (including selected custom options).
+      const temporaryAnswers = currentPageQuestions.flatMap((question) => {
+        if (question.type === "computed") return [];
+        const answer = answerFor(question);
+        if (!answer || answer.value === undefined || answer.value === null || answer.value === "") return [];
+
+        let value = answer.value;
+        if (typeof value === "string" && question.type === "time") {
+          value = value.replace(/[: ]+$/, "").trim();
+        }
+        let customValues: Record<string, any> | null = answer.customValues ?? null;
+        const selectedOption = question.options?.find((option) => String(option.id) === String(value));
+        if (selectedOption?.requires_input) {
+          const distance = customValues?.distance ?? customValues?.targetDistance;
+          const unit = customValues?.unit || "km";
+          customValues = distance
+            ? { [String(selectedOption.id)]: { value: String(distance), unit } }
+            : null;
+        } else if (customValues && Object.keys(customValues).length === 0) {
+          customValues = null;
+        }
+
+        return [{
+          question_id: Number(question.backendId ?? getNumericId(question.id)),
+          value,
+          unit: answer.unit ?? null,
+          custom_values: customValues,
+        }];
+      });
 
       try {
         const response = await assessmentAPI.checkAPI(assessmentId, {
-          event_date: candidate.date,
-          target_date: candidate.date,
-          // The check endpoint's goal validator consumes these generic date
-          // keys for both assessment paths; keep the event aliases as well so
-          // event registration retains its own context.
-          goal_achievement_date: candidate.date,
-          training_start_date: candidate.startDate,
-          start_training_date: candidate.startDate,
-          target_distance_km: candidate.distanceKm,
           goal_time: candidate.goalTime,
-          ...(candidate.kind === "event" ? {
-            event_distance_km: candidate.distanceKm,
-            event_target_time: candidate.goalTime,
-            target_time: candidate.goalTime,
-          } : { target_time: candidate.goalTime }),
-          answers,
+          temporary_answers: temporaryAnswers,
         });
         if (requestId !== racePredictionRequestId.current) return;
         const data = response.data?.prediction ?? response.data;
@@ -1662,6 +1669,7 @@ export default function QuestionnaireScreen() {
                       prediction={racePrediction}
                       isLoading={isRacePredictionLoading}
                       error={racePredictionError}
+                      onSelectTime={(time) => handleAnswer(question.id, time)}
                     />
                   )}
                 </View>

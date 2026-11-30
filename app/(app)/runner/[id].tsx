@@ -90,10 +90,12 @@ export default function RunnerProfileScreen() {
   const [profileConnections, setProfileConnections] = useState<ConnectionUser[]>([]);
   const [profileConnectionsLoading, setProfileConnectionsLoading] = useState(false);
   const [profileConnectionsLoadingMore, setProfileConnectionsLoadingMore] = useState(false);
+  const [connectionActionIds, setConnectionActionIds] = useState<Set<number>>(() => new Set());
   const [profileConnectionsError, setProfileConnectionsError] = useState<string | null>(null);
   const [profileConnectionsCursor, setProfileConnectionsCursor] = useState<string | null>(null);
   const [profileConnectionsHasMore, setProfileConnectionsHasMore] = useState(false);
   const profileConnectionsRequestId = useRef(0);
+  const pendingConnectionActionIds = useRef<Set<number>>(new Set());
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [postCursor, setPostCursor] = useState<string | null>(null);
   const [postsHasMore, setPostsHasMore] = useState(false);
@@ -375,6 +377,64 @@ export default function RunnerProfileScreen() {
     profileConnectionsHasMore,
     profileConnectionsLoadingMore,
   ]);
+
+  const performConnectionAction = useCallback(async (person: ConnectionUser) => {
+    if (!isOwnProfile || (activeTab !== "followers" && activeTab !== "following")
+      || pendingConnectionActionIds.current.has(person.id)) return;
+
+    const actionTab = activeTab;
+    if (!profileConnections.some((connection) => connection.id === person.id)) return;
+
+    pendingConnectionActionIds.current.add(person.id);
+    setConnectionActionIds(new Set(pendingConnectionActionIds.current));
+    setProfileConnectionsError(null);
+    setProfile((current) => current ? {
+      ...current,
+      followers_count: actionTab === "followers" ? Math.max(0, current.followers_count - 1) : current.followers_count,
+      following_count: actionTab === "following" ? Math.max(0, current.following_count - 1) : current.following_count,
+    } : current);
+
+    try {
+      const response = actionTab === "followers"
+        ? await connectionsAPI.removeFollower(person.id)
+        : await connectionsAPI.unfollow(person.id);
+      const updatedCounts = response.data.data;
+      setProfileConnections((current) => current.filter((connection) => connection.id !== person.id));
+      setProfile((current) => current ? {
+        ...current,
+        ...(actionTab === "followers" && typeof updatedCounts.followers_count === "number"
+          ? { followers_count: updatedCounts.followers_count }
+          : {}),
+        ...(actionTab === "following" && typeof updatedCounts.following_count === "number"
+          ? { following_count: updatedCounts.following_count }
+          : {}),
+      } : current);
+    } catch (actionError) {
+      setProfile((current) => current ? {
+        ...current,
+        followers_count: actionTab === "followers" ? current.followers_count + 1 : current.followers_count,
+        following_count: actionTab === "following" ? current.following_count + 1 : current.following_count,
+      } : current);
+      setProfileConnectionsError(getBackendErrorMessage(
+        actionError,
+        actionTab === "followers" ? "Unable to remove follower." : "Unable to unfollow account.",
+      ));
+    } finally {
+      pendingConnectionActionIds.current.delete(person.id);
+      setConnectionActionIds(new Set(pendingConnectionActionIds.current));
+    }
+  }, [activeTab, isOwnProfile, profileConnections]);
+
+  const confirmRemoveFollower = useCallback((person: ConnectionUser) => {
+    Alert.alert(
+      `Remove ${person.full_name || person.username}?`,
+      "They won't be notified, but will no longer follow you.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Remove follower", style: "destructive", onPress: () => void performConnectionAction(person) },
+      ],
+    );
+  }, [performConnectionAction]);
 
   const confirmBlock = useCallback(() => {
     if (!profile) return;
@@ -686,65 +746,70 @@ export default function RunnerProfileScreen() {
         ) : <View style={styles.iconButton} />}
       </View>
       {profile ? (
-        <View style={[styles.profileCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.profileTopRow}>
-            <View style={styles.profileIdentity}>
-              <Avatar name={profile.full_name || profile.username} imageUrl={profile.avatar_url || undefined} size={50} />
-              <View style={styles.profileCopy}>
-                <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{profile.full_name || profile.username}</Text>
-                <Text numberOfLines={1} style={[styles.username, { color: colors.textSecondary }]}>@{profile.username}</Text>
-                {profile.is_private ? <View style={styles.privateBadge}><Feather name="lock" size={11} color={colors.textSecondary} /><Text style={[styles.privateText, { color: colors.textSecondary }]}>Private account</Text></View> : null}
-              </View>
-            </View>
+        <View style={styles.profileHeader}>
+          <View style={styles.profileSummaryRow}>
+            <Avatar name={profile.full_name || profile.username} imageUrl={profile.avatar_url || undefined} size={78} />
             <View style={styles.countRow}>
-              <View style={styles.countButton}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="View followers"
+                onPress={() => selectProfileTab("followers")}
+                style={styles.countButton}
+              >
                 <Text style={[styles.countValue, { color: colors.text }]}>{profile.followers_count}</Text>
                 <Text style={[styles.countLabel, { color: colors.textSecondary }]}>Followers</Text>
-              </View>
-              <View style={styles.countButton}>
+              </TouchableOpacity>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="View following"
+                onPress={() => selectProfileTab("following")}
+                style={styles.countButton}
+              >
                 <Text style={[styles.countValue, { color: colors.text }]}>{profile.following_count}</Text>
                 <Text style={[styles.countLabel, { color: colors.textSecondary }]}>Following</Text>
-              </View>
+              </TouchableOpacity>
             </View>
+          </View>
+          <View style={styles.profileDetails}>
+            <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{profile.full_name || profile.username}</Text>
+            <Text numberOfLines={1} style={[styles.username, { color: colors.textSecondary }]}>@{profile.username}</Text>
+            {profile.is_private ? <View style={styles.privateBadge}><Feather name="lock" size={11} color={colors.textSecondary} /><Text style={[styles.privateText, { color: colors.textSecondary }]}>Private account</Text></View> : null}
           </View>
         </View>
       ) : null}
-      {profile && canViewProfilePosts ? (
-        <View style={[styles.profileTabs, { borderBottomColor: colors.border }]}>
-          {([
-            { key: "posts", label: "Posts" },
-            { key: "followers", label: "Followers" },
-            { key: "following", label: "Following" },
-          ] as const).map((tab) => {
-            const selected = activeTab === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                onPress={() => selectProfileTab(tab.key)}
-                style={styles.profileTab}
-              >
-                <Text style={[styles.profileTabText, { color: selected ? colors.primary : colors.textSecondary }]}>
-                  {tab.label}
-                </Text>
-                {selected ? <View style={[styles.profileTabIndicator, { backgroundColor: colors.primary }]} /> : null}
-              </TouchableOpacity>
-            );
-          })}
+      {isSelfProfileTabView ? (
+        <View style={[styles.viewProfileButton, { backgroundColor: colors.primary }]}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="View Profile"
+            onPress={() => router.push("/(app)/profile/info")}
+          >
+            <Text style={[styles.viewProfileButtonText, { color: colors.primaryText }]}>View Profile</Text>
+          </TouchableOpacity>
+          <Feather name="arrow-up-right" size={16} color={colors.primaryText} />
         </View>
       ) : null}
-      {isSelfProfileTabView ? (
-        <TouchableOpacity
-          accessibilityRole="button"
-          onPress={() => router.push("/(app)/profile/info")}
-          style={[styles.viewProfileButton, { backgroundColor: colors.primary }]}
-        >
-          <Text style={[styles.viewProfileButtonText, { color: colors.primaryText }]}>View Profile</Text>
-          <Feather name="arrow-up-right" size={16} color={colors.primaryText} />
-        </TouchableOpacity>
+      {profile ? (
+        <View style={[styles.profileTabs, { borderBottomColor: colors.border }]}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityState={{ selected: activeTab === "posts" }}
+            onPress={() => selectProfileTab("posts")}
+            style={styles.profileTab}
+          >
+            <Text style={[styles.profileTabText, { color: activeTab === "posts" ? colors.primary : colors.textSecondary }]}>
+              Posts
+            </Text>
+            {activeTab === "posts" ? <View style={[styles.profileTabIndicator, { backgroundColor: colors.primary }]} /> : null}
+          </TouchableOpacity>
+        </View>
       ) : null}
       {error ? <Text style={[styles.errorText, { color: "#E5484D" }]}>{error}</Text> : null}
+      {activeTab !== "posts" && profileConnectionsError ? (
+        <Text accessibilityRole="alert" style={[styles.errorText, { color: "#E5484D", paddingHorizontal: 14 }]}>
+          {profileConnectionsError}
+        </Text>
+      ) : null}
       {profile && canViewProfilePosts === false ? (
         <View style={styles.lockedBox}>
           <Feather name="lock" size={25} color={colors.textSecondary} />
@@ -775,31 +840,53 @@ export default function RunnerProfileScreen() {
     />
   ), [colors, handleLike, isSelfProfileTabView, likingPostIds, openComments, openPostDetails, openPostOptions, sharePost]);
 
-  const renderProfileConnection = useCallback(({ item }: { item: ConnectionUser }) => (
-    <TouchableOpacity
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${item.full_name || item.username}'s profile`}
-      onPress={() => router.push({
-        pathname: "/(app)/runner/[id]",
-        params: {
-          id: String(item.id),
-          ...(isSelfProfileTabView ? { selfProfile: "1" } : {}),
-        },
-      })}
-      style={[styles.connectionRow, { borderBottomColor: colors.border }]}
-    >
-      <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
-      <View style={styles.connectionCopy}>
-        <Text numberOfLines={1} style={[styles.connectionName, { color: colors.text }]}>
-          {item.full_name || item.username}
-        </Text>
-        <Text numberOfLines={1} style={[styles.connectionUsername, { color: colors.textSecondary }]}>
-          @{item.username}
-        </Text>
+  const renderProfileConnection = useCallback(({ item }: { item: ConnectionUser }) => {
+    const canManageConnection = isOwnProfile && (activeTab === "followers" || activeTab === "following");
+    const isBusy = connectionActionIds.has(item.id);
+    const actionLabel = activeTab === "followers" ? "Remove" : "Unfollow";
+    const actionColor = activeTab === "followers" ? "#E5484D" : "#1877F2";
+    return (
+      <View style={[styles.connectionRow, { borderBottomColor: colors.border }]}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${item.full_name || item.username}'s profile`}
+          onPress={() => router.push({
+            pathname: "/(app)/runner/[id]",
+            params: {
+              id: String(item.id),
+              ...(isSelfProfileTabView ? { selfProfile: "1" } : {}),
+            },
+          })}
+          style={styles.connectionProfileLink}
+        >
+          <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
+          <View style={styles.connectionCopy}>
+            <Text numberOfLines={1} style={[styles.connectionName, { color: colors.text }]}>
+              {item.full_name || item.username}
+            </Text>
+            <Text numberOfLines={1} style={[styles.connectionUsername, { color: colors.textSecondary }]}>
+              @{item.username}
+            </Text>
+          </View>
+          {!canManageConnection ? <Feather name="chevron-right" size={18} color={colors.textTertiary} /> : null}
+        </TouchableOpacity>
+        {canManageConnection ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`${actionLabel} ${item.full_name || item.username}`}
+            accessibilityState={{ disabled: isBusy }}
+            disabled={isBusy}
+            onPress={() => activeTab === "followers" ? confirmRemoveFollower(item) : void performConnectionAction(item)}
+            style={[styles.connectionActionButton, { borderColor: actionColor, backgroundColor: colors.surface }, isBusy && styles.connectionActionDisabled]}
+          >
+            {isBusy
+              ? <ActivityIndicator size="small" color={actionColor} />
+              : <Text style={[styles.connectionActionText, { color: actionColor }]}>{actionLabel}</Text>}
+          </TouchableOpacity>
+        ) : null}
       </View>
-      <Feather name="chevron-right" size={18} color={colors.textTertiary} />
-    </TouchableOpacity>
-  ), [colors, isSelfProfileTabView]);
+    );
+  }, [activeTab, colors, confirmRemoveFollower, connectionActionIds, isOwnProfile, isSelfProfileTabView, performConnectionAction]);
 
   const canShowContent = !profile || canViewProfilePosts !== false;
   return (
@@ -1213,27 +1300,30 @@ const styles = StyleSheet.create({
   topBar: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   pageTitle: { flex: 1, fontSize: 18, fontWeight: "800", textAlign: "center" },
   iconButton: { width: 38, height: 38, alignItems: "center", justifyContent: "center" },
-  profileCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, padding: 12, marginHorizontal: 8, marginTop: 6 },
-  profileTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  profileIdentity: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9 },
-  profileCopy: { flex: 1, minWidth: 0 },
-  name: { fontSize: 15, fontWeight: "800" },
+  profileHeader: { marginHorizontal: 16, marginTop: 14 },
+  profileSummaryRow: { flexDirection: "row", alignItems: "center", gap: 18 },
+  profileDetails: { marginTop: 12, gap: 2 },
+  name: { fontSize: 16, fontWeight: "800" },
   username: { fontSize: 12, marginTop: 2 },
   privateBadge: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 5 },
   privateText: { fontSize: 11 },
-  countRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  countButton: { minWidth: 54, alignItems: "center", paddingVertical: 4, paddingHorizontal: 2 },
-  countValue: { fontSize: 15, fontWeight: "800" },
-  countLabel: { fontSize: 10, marginTop: 2 },
-  profileTabs: { minHeight: 50, flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth, marginTop: 12 },
-  profileTab: { flex: 1, minHeight: 50, alignItems: "center", justifyContent: "center" },
+  countRow: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "space-around", gap: 8 },
+  countButton: { flex: 1, minWidth: 0, alignItems: "center", paddingVertical: 8, paddingHorizontal: 4 },
+  countValue: { fontSize: 18, fontWeight: "700" },
+  countLabel: { fontSize: 12, marginTop: 3 },
+  profileTabs: { minHeight: 48, flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth, marginTop: 12 },
+  profileTab: { width: 96, minHeight: 48, alignItems: "center", justifyContent: "center" },
   profileTabText: { fontSize: 14, fontWeight: "700" },
   profileTabIndicator: { position: "absolute", bottom: 0, left: 0, right: 0, height: 2 },
-  connectionRow: { minHeight: 66, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14 },
+  connectionRow: { minHeight: 66, flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14 },
+  connectionProfileLink: { flex: 1, minWidth: 0, minHeight: 66, flexDirection: "row", alignItems: "center", gap: 12 },
+  connectionActionButton: { minWidth: 78, height: 34, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 9 },
+  connectionActionDisabled: { opacity: 0.55 },
+  connectionActionText: { fontSize: 12, fontWeight: "700" },
   connectionCopy: { flex: 1, minWidth: 0, gap: 3 },
   connectionName: { fontSize: 14, fontWeight: "700" },
   connectionUsername: { fontSize: 12 },
-  viewProfileButton: { width: "100%", minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 22, marginTop: 16 },
+  viewProfileButton: { alignSelf: "center", minHeight: 40, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 20, marginTop: 14 },
   viewProfileButtonText: { fontSize: 14, fontWeight: "700" },
   errorText: { fontSize: 12, lineHeight: 17, marginVertical: 10 },
   lockedBox: { alignItems: "center", paddingHorizontal: 28, paddingVertical: 42 },

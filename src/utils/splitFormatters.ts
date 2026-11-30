@@ -21,6 +21,14 @@ export const formatDurationHhMmSs = (seconds: number): string => {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
 };
 
+export const formatActivityDuration = (seconds: number): string => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--';
+  const totalSeconds = Math.round(seconds);
+  return totalSeconds >= 3600
+    ? formatDurationHhMmSs(totalSeconds)
+    : formatDurationMmSs(totalSeconds);
+};
+
 export const formatSplitTime = formatDurationMmSs;
 
 export const formatPace = (secondsPerKm: number): string => {

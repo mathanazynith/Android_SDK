@@ -15,6 +15,9 @@ interface OriginZoomModalProps extends Omit<ModalProps, 'visible' | 'animationTy
   children: ReactNode;
   launchOrigin?: DashboardLaunchOrigin;
   duration?: number;
+  opacityDuration?: number;
+  closeDuration?: number;
+  closeOpacityDuration?: number;
   onExitComplete?: () => void;
   onShow?: () => void;
 }
@@ -28,6 +31,9 @@ export default function OriginZoomModal({
   children,
   launchOrigin,
   duration = 380,
+  opacityDuration = Math.min(duration, 280),
+  closeDuration = duration,
+  closeOpacityDuration = Math.min(closeDuration, 280),
   onExitComplete,
   onShow,
   ...modalProps
@@ -102,7 +108,7 @@ export default function OriginZoomModal({
       }),
       Animated.timing(opacity, {
         toValue: 1,
-        duration: Math.min(duration, 280),
+        duration: opacityDuration,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -169,19 +175,19 @@ export default function OriginZoomModal({
     const animation = Animated.parallel([
       Animated.timing(scaleX, {
         toValue: localOrigin.scaleX,
-        duration,
+        duration: closeDuration,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(scaleY, {
         toValue: localOrigin.scaleY,
-        duration,
+        duration: closeDuration,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(opacity, {
         toValue: 0,
-        duration: Math.min(duration, 280),
+        duration: closeOpacityDuration,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -194,7 +200,7 @@ export default function OriginZoomModal({
       setPresentedState(false);
       onExitComplete?.();
     });
-  }, [duration, launchOrigin, localOrigin, onExitComplete, reduceMotion, scaleX, scaleY, opacity, visible]);
+  }, [closeDuration, closeOpacityDuration, duration, launchOrigin, localOrigin, onExitComplete, reduceMotion, scaleX, scaleY, opacity, visible]);
 
   useEffect(() => () => {
     animationRef.current?.stop();

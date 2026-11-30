@@ -34,7 +34,7 @@ import {
   formatSpeedFromMetersPerSecond
 } from '../../../src/utils/activityUnitFormatters';
 import { getActivityExtraDistanceMeters } from '../../../src/utils/extraDistance';
-import { formatDurationHhMmSs as formatDuration } from '../../../src/utils/splitFormatters';
+import { formatActivityDuration as formatDuration } from '../../../src/utils/splitFormatters';
 
 const formatRecordedDate = (value: string) => {
   const date = new Date(value);
@@ -656,7 +656,7 @@ export default function ActivityDetailScreen() {
 
             <View style={[styles.summaryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <DetailMetric label="Distance" value={formatActivityDistanceFromMeters(activity.distance, distanceUnit)} />
-              <DetailMetric label="Moving time" value={formatDuration(activity.moving_time)} />
+              <DetailMetric label="Moving time" value={formatDuration(activity.moving_time || activity.elapsed_time)} />
               <DetailMetric label="Average pace" value={formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)} />
               <DetailMetric label="Calories" value={`${Math.round(activity.calories)} kcal`} />
             </View>
@@ -676,6 +676,7 @@ export default function ActivityDetailScreen() {
               <DetailMetric fullWidth label="Elevation gain" value={formatElevationFromMeters(activity.elevation_gain, distanceUnit)} />
               <DetailMetric fullWidth label="Elevation loss" value={formatElevationFromMeters(activity.elevation_loss, distanceUnit)} />
               <DetailMetric fullWidth singleLine label="Workout start" value={formatRecordedDate(activity.start_time)} />
+              <DetailMetric fullWidth singleLine label="Workout end" value={formatRecordedDate(activity.end_time)} />
             </View>
             </MotionEntrance>
           </ScrollView>

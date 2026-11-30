@@ -2,8 +2,10 @@ import { Feather } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
   ActivityIndicator,
   Alert,
+  Easing,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -19,7 +21,8 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useReducedMotion } from "react-native-reanimated";
 import ActivitySplitsModal from "../../components/ActivitySplitsModal";
 import { Avatar } from "../../components/Avatar";
 import { RunningLoader } from "../../components/common/RunningLoader";
@@ -32,6 +35,7 @@ import {
   formatRelativeTime,
   sortSocialPosts,
 } from "../../components/social/FeedPostCard";
+import { launchFromView, type DashboardLaunchOrigin } from "../../components/navigation/dashboardLaunchTransition";
 import { useTheme } from "../../contexts/ThemeContext";
 import { getBackendErrorMessage } from "../../service/api";
 import { useAuth } from "../../service/auth";
@@ -66,8 +70,80 @@ const REPORT_REASONS: { value: ContentReportReason; label: string }[] = [
   { value: "OTHER", label: "Other" },
 ];
 
+const MODERATION_ACTION_OPEN_DURATION = 200;
+const MODERATION_ACTION_OPEN_OPACITY_DURATION = 180;
+const MODERATION_ACTION_CLOSE_DURATION = 160;
+const MODERATION_ACTION_CLOSE_OPACITY_DURATION = 140;
+
+type FeedAnchor = { x: number; y: number; width: number; height: number };
+type ModerationTarget = {
+  user: ConnectionUser;
+  kind: "runner" | "workout" | "comment";
+  targetType: ContentReportTargetType;
+  targetId: number;
+  anchor: FeedAnchor;
+  step: "actions" | "report" | "reported";
+  isOwnPost: boolean;
+  post: SocialPost | null;
+};
+type ModerationPopoverFrame = { left: number; top: number; width: number; maxHeight: number };
+type ModerationInsets = { top: number; right: number; bottom: number; left: number };
+type PendingMenuTransition =
+  | { kind: "details" | "edit"; post: SocialPost; launchOrigin?: DashboardLaunchOrigin }
+  | { kind: "delete"; postId: number; launchOrigin?: DashboardLaunchOrigin }
+  | { kind: "report"; target: ModerationTarget; launchOrigin?: DashboardLaunchOrigin }
+  | { kind: "share"; post: SocialPost };
+
+const getModerationPopoverHeight = (target: ModerationTarget) => {
+  if (target.step === "report") return 420;
+  if (target.step === "reported") return 160;
+  const actionCount = (target.post ? 1 : 0)
+    + (target.isOwnPost ? (target.post ? 3 : 2) : 0)
+    + (!target.isOwnPost && target.kind === "runner" ? 1 : 0)
+    + (!target.isOwnPost && target.kind === "workout" && target.post ? 1 : 0)
+    + (!target.isOwnPost ? 1 : 0);
+  return 48 + actionCount * 44 + Math.max(0, actionCount - 1) * 9;
+};
+
+const getModerationPopoverFrame = (
+  target: ModerationTarget,
+  windowWidth: number,
+  windowHeight: number,
+  insets: ModerationInsets,
+  contentHeight = getModerationPopoverHeight(target),
+): ModerationPopoverFrame => {
+  const horizontalMargin = 12;
+  const leftLimit = insets.left + horizontalMargin;
+  const rightLimit = windowWidth - insets.right - horizontalMargin;
+  const width = Math.min(256, rightLimit - leftLimit);
+  const left = Math.max(leftLimit, Math.min(
+    target.anchor.x + target.anchor.width - width,
+    rightLimit - width,
+  ));
+  const topLimit = insets.top + 8;
+  const bottomLimit = windowHeight - insets.bottom - 8;
+  const below = target.anchor.y + target.anchor.height + 4;
+  const availableBelow = Math.max(0, bottomLimit - below);
+  const availableAbove = Math.max(0, target.anchor.y - topLimit - 4);
+  const top = availableBelow >= contentHeight
+    ? below
+    : availableAbove >= contentHeight
+      ? target.anchor.y - contentHeight - 4
+      : availableBelow >= availableAbove
+        ? below
+        : topLimit;
+  return {
+    left,
+    top,
+    width,
+    maxHeight: Math.max(0, Math.min(contentHeight, bottomLimit - top)),
+  };
+};
+
 export default function SocialScreen() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { user } = useAuth();
   const distanceUnit = user?.profile?.distance_unit;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
@@ -90,9 +166,12 @@ export default function SocialScreen() {
   const [blockedIds, setBlockedIds] = useState<Set<number>>(() => new Set());
   const [commentPost, setCommentPost] = useState<SocialPost | null>(null);
   const [detailsPost, setDetailsPost] = useState<SocialPost | null>(null);
+  const [detailsLaunchOrigin, setDetailsLaunchOrigin] = useState<DashboardLaunchOrigin>();
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState<string | null>(null);
   const [workoutBreakdownVisible, setWorkoutBreakdownVisible] = useState(false);
+  const [workoutBreakdownLaunchOrigin, setWorkoutBreakdownLaunchOrigin] = useState<DashboardLaunchOrigin>();
+  const workoutBreakdownButtonRef = useRef<View>(null);
   const detailsRequestId = useRef(0);
   const [comments, setComments] = useState<SocialComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -105,22 +184,42 @@ export default function SocialScreen() {
   const [editHideMap, setEditHideMap] = useState(false);
   const [editPostBusy, setEditPostBusy] = useState(false);
   const [editPostError, setEditPostError] = useState<string | null>(null);
-  const [moderationTarget, setModerationTarget] = useState<{
-    user: ConnectionUser;
-    kind: "runner" | "workout" | "comment";
-    targetType: ContentReportTargetType;
-    targetId: number;
-    anchor: { x: number; y: number; width: number; height: number };
-    step: "actions" | "report" | "reported";
-    isOwnPost: boolean;
-    post: SocialPost | null;
-  } | null>(null);
+  const [editPostLaunchOrigin, setEditPostLaunchOrigin] = useState<DashboardLaunchOrigin>();
+  const [deleteConfirmationVisible, setDeleteConfirmationVisible] = useState(false);
+  const [pendingDeletePost, setPendingDeletePost] = useState<{ postId: number; launchOrigin?: DashboardLaunchOrigin } | null>(null);
+  const [deletePostBusy, setDeletePostBusy] = useState(false);
+  const [moderationTarget, setModerationTarget] = useState<ModerationTarget | null>(null);
+  const pendingMenuTransitionRef = useRef<PendingMenuTransition | null>(null);
+  const moderationPopoverBoundsRef = useRef({ width: 0, height: 0 });
+  const moderationAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const moderationClosingRef = useRef(false);
+  const moderationRequestIdRef = useRef(0);
+  const moderationEntryRequestIdRef = useRef(-1);
+  const moderationModalShownRef = useRef(false);
+  const [moderationPopoverPosition, setModerationPopoverPosition] = useState<ModerationPopoverFrame>({
+    left: 12,
+    top: 72,
+    width: 256,
+    maxHeight: 420,
+  });
+  const [moderationScaleX] = useState(() => new Animated.Value(0.02));
+  const [moderationScaleY] = useState(() => new Animated.Value(0.02));
+  const [moderationOpacity] = useState(() => new Animated.Value(0));
+  const [moderationTransformOrigin, setModerationTransformOrigin] = useState({
+    xPercent: 50,
+    yPercent: 50,
+    scaleX: 0.02,
+    scaleY: 0.02,
+  });
+  const postDetailsActionRef = useRef<View>(null);
+  const editPostActionRef = useRef<View>(null);
+  const reportPostActionRef = useRef<View>(null);
+  const deletePostActionRef = useRef<View>(null);
   const [moderationBusy, setModerationBusy] = useState(false);
   const [moderationError, setModerationError] = useState<string | null>(null);
   const [moderationSuccessMessage, setModerationSuccessMessage] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState<ContentReportReason | null>(null);
   const [reportDetails, setReportDetails] = useState("");
-  const [moderationViewportHeight, setModerationViewportHeight] = useState(0);
   const [themedMessage, setThemedMessage] = useState<{ title: string; message: string } | null>(null);
   const [, setRelativeTimeTick] = useState(0);
 
@@ -157,10 +256,11 @@ export default function SocialScreen() {
     })
   ), [detailsPost?.activity.segments]);
 
-  const openWorkoutDetails = useCallback(async (post: SocialPost) => {
+  const openWorkoutDetails = useCallback(async (post: SocialPost, launchOrigin?: DashboardLaunchOrigin) => {
     const requestId = detailsRequestId.current + 1;
     detailsRequestId.current = requestId;
     setDetailsPost(post);
+    setDetailsLaunchOrigin(launchOrigin);
     setDetailsError(null);
     setDetailsLoading(true);
     try {
@@ -205,23 +305,149 @@ export default function SocialScreen() {
     setEditingPost((current) => current?.id === change.postId ? { ...current, ...change.patch } : current);
   }), []);
 
+  const presentModeration = useCallback((target: ModerationTarget) => {
+    moderationRequestIdRef.current += 1;
+    moderationAnimationRef.current?.stop();
+    moderationClosingRef.current = false;
+    moderationEntryRequestIdRef.current = -1;
+    moderationModalShownRef.current = false;
+    moderationPopoverBoundsRef.current = { width: 0, height: 0 };
+    setModerationPopoverPosition(getModerationPopoverFrame(target, windowWidth, windowHeight, insets));
+    moderationScaleX.setValue(reduceMotion ? 1 : 0.02);
+    moderationScaleY.setValue(reduceMotion ? 1 : 0.02);
+    moderationOpacity.setValue(reduceMotion ? 1 : 0);
+    setModerationTransformOrigin({ xPercent: 50, yPercent: 50, scaleX: 0.02, scaleY: 0.02 });
+    setModerationTarget(target);
+  }, [insets, moderationOpacity, moderationScaleX, moderationScaleY, reduceMotion, windowHeight, windowWidth]);
+
+  const animateModerationIn = useCallback(() => {
+    if (!moderationTarget || !moderationModalShownRef.current) return;
+    const requestId = moderationRequestIdRef.current;
+    if (moderationEntryRequestIdRef.current === requestId
+      || moderationClosingRef.current) return;
+    const { width, height } = moderationPopoverBoundsRef.current;
+    if (width <= 0 || height <= 0) return;
+
+    moderationEntryRequestIdRef.current = requestId;
+    const frame = getModerationPopoverFrame(moderationTarget, windowWidth, windowHeight, insets, height);
+    setModerationPopoverPosition(frame);
+    const anchorCenterX = moderationTarget.anchor.x + moderationTarget.anchor.width / 2;
+    const anchorCenterY = moderationTarget.anchor.y + moderationTarget.anchor.height / 2;
+    const originXPercent = ((anchorCenterX - frame.left) / width) * 100;
+    const originYPercent = ((anchorCenterY - frame.top) / height) * 100;
+    const originScaleX = Math.min(1, moderationTarget.anchor.width / width);
+    const originScaleY = Math.min(1, moderationTarget.anchor.height / height);
+
+    setModerationTransformOrigin({ xPercent: originXPercent, yPercent: originYPercent, scaleX: originScaleX, scaleY: originScaleY });
+    moderationScaleX.setValue(reduceMotion ? 1 : originScaleX);
+    moderationScaleY.setValue(reduceMotion ? 1 : originScaleY);
+    moderationOpacity.setValue(reduceMotion ? 1 : 0);
+    if (reduceMotion) return;
+
+    requestAnimationFrame(() => {
+      if (requestId !== moderationRequestIdRef.current || moderationClosingRef.current) return;
+      const isActionsMenu = moderationTarget.step === "actions";
+      const animation = Animated.parallel([
+        Animated.timing(moderationScaleX, {
+          toValue: 1,
+          duration: isActionsMenu ? MODERATION_ACTION_OPEN_DURATION : 380,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(moderationScaleY, {
+          toValue: 1,
+          duration: isActionsMenu ? MODERATION_ACTION_OPEN_DURATION : 380,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(moderationOpacity, {
+          toValue: 1,
+          duration: isActionsMenu ? MODERATION_ACTION_OPEN_OPACITY_DURATION : 280,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]);
+      moderationAnimationRef.current = animation;
+      animation.start();
+    });
+  }, [insets, moderationOpacity, moderationScaleX, moderationScaleY, moderationTarget, reduceMotion, windowHeight, windowWidth]);
+
+  const closeModeration = useCallback((afterClose?: () => void) => {
+    if (!moderationTarget) {
+      afterClose?.();
+      return;
+    }
+    if (moderationClosingRef.current) return;
+
+    moderationClosingRef.current = true;
+    moderationRequestIdRef.current += 1;
+    moderationAnimationRef.current?.stop();
+
+    const finishClose = ({ finished }: { finished: boolean }) => {
+      if (!finished) return;
+      moderationClosingRef.current = false;
+      moderationModalShownRef.current = false;
+      setModerationTarget(null);
+      if (afterClose) requestAnimationFrame(afterClose);
+    };
+
+    if (reduceMotion) {
+      finishClose({ finished: true });
+      return;
+    }
+
+    const isActionsMenu = moderationTarget.step === "actions";
+    const animation = Animated.parallel([
+      Animated.timing(moderationScaleX, {
+        toValue: moderationTransformOrigin.scaleX,
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_DURATION : 380,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(moderationScaleY, {
+        toValue: moderationTransformOrigin.scaleY,
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_DURATION : 380,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(moderationOpacity, {
+        toValue: 0,
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_OPACITY_DURATION : 280,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    moderationAnimationRef.current = animation;
+    animation.start(finishClose);
+  }, [moderationOpacity, moderationScaleX, moderationScaleY, moderationTarget, moderationTransformOrigin.scaleX, moderationTransformOrigin.scaleY, reduceMotion]);
+
   const openModeration = useCallback((
     user: ConnectionUser,
     kind: "runner" | "workout" | "comment",
     targetType: ContentReportTargetType,
     targetId: number,
-    anchor: { x: number; y: number; width: number; height: number },
+    anchor: FeedAnchor,
     isOwnPost = false,
     post: SocialPost | null = null,
   ) => {
+    pendingMenuTransitionRef.current = null;
     setModerationError(null);
     setModerationSuccessMessage(null);
     setReportReason(null);
     setReportDetails("");
-    setModerationTarget({ user, kind, targetType, targetId, anchor, step: "actions", isOwnPost, post });
-  }, []);
+    presentModeration({
+      user,
+      kind,
+      targetType,
+      targetId,
+      anchor,
+      step: "actions",
+      isOwnPost,
+      post,
+    });
+  }, [presentModeration]);
 
-  const openRunnerActions = useCallback((runner: ConnectionUser, anchor: { x: number; y: number; width: number; height: number }) => openModeration(runner, "runner", "USER", runner.id, anchor), [openModeration]);
+  const openRunnerActions = useCallback((runner: ConnectionUser, anchor: FeedAnchor) => openModeration(runner, "runner", "USER", runner.id, anchor), [openModeration]);
 
   const submitContentReport = useCallback(async () => {
     if (!moderationTarget || !reportReason) return;
@@ -243,39 +469,34 @@ export default function SocialScreen() {
     }
   }, [moderationTarget, reportDetails, reportReason]);
 
-  const deleteOwnPost = useCallback((postId: number) => {
-    setModerationTarget(null);
-    Alert.alert(
-      "Delete post?",
-      "This removes the post from Connections and My Posts. The workout will remain in your history.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: () => {
-            void (async () => {
-              try {
-                await socialAPI.deletePost(postId);
-                  publishSocialPostDeleted(postId);
-              } catch (error) {
-                Alert.alert("Unable to delete post", getBackendErrorMessage(error));
-              }
-            })();
-          },
-        },
-      ],
-    );
+  const deleteOwnPost = useCallback((postId: number, launchOrigin?: DashboardLaunchOrigin) => {
+    setPendingDeletePost({ postId, launchOrigin });
+    setDeleteConfirmationVisible(true);
   }, []);
 
-  const openEditPost = useCallback((post: SocialPost) => {
-    setModerationTarget(null);
+  const confirmDeleteOwnPost = useCallback(async () => {
+    if (!pendingDeletePost || deletePostBusy) return;
+    const { postId } = pendingDeletePost;
+    setDeleteConfirmationVisible(false);
+    setDeletePostBusy(true);
+    try {
+      await socialAPI.deletePost(postId);
+      publishSocialPostDeleted(postId);
+    } catch (error) {
+      Alert.alert("Unable to delete post", getBackendErrorMessage(error));
+    } finally {
+      setDeletePostBusy(false);
+    }
+  }, [deletePostBusy, pendingDeletePost]);
+
+  const openEditPost = useCallback((post: SocialPost, launchOrigin?: DashboardLaunchOrigin) => {
     setEditCaption(post.caption || "");
     setEditVisibility(post.visibility === "FOLLOWERS" ? "FOLLOWERS"
       : post.visibility === "ONLY_ME" || post.visibility === "NONE" ? "ONLY_ME" : "PUBLIC");
     setEditCommentsEnabled(post.comments_enabled !== false);
     setEditHideMap(post.hide_map === true);
     setEditPostError(null);
+    setEditPostLaunchOrigin(launchOrigin);
     setEditingPost(post);
   }, []);
 
@@ -341,6 +562,44 @@ export default function SocialScreen() {
       setThemedMessage({ title: "Unable to share post", message: getBackendErrorMessage(error) });
     }
   }, []);
+
+  const handleModerationExitComplete = useCallback(() => {
+    const transition = pendingMenuTransitionRef.current;
+    pendingMenuTransitionRef.current = null;
+    if (!transition) return;
+
+    switch (transition.kind) {
+      case "details":
+        void openWorkoutDetails(transition.post, transition.launchOrigin);
+        break;
+      case "edit":
+        openEditPost(transition.post, transition.launchOrigin);
+        break;
+      case "delete":
+        deleteOwnPost(transition.postId, transition.launchOrigin);
+        break;
+      case "report": {
+        const origin = transition.launchOrigin;
+        const anchor = origin?.width && origin.height
+          ? {
+              x: origin.x - origin.width / 2,
+              y: origin.y - origin.height / 2,
+              width: origin.width,
+              height: origin.height,
+            }
+          : transition.target.anchor;
+        presentModeration({
+          ...transition.target,
+          anchor,
+          step: "report",
+        });
+        break;
+      }
+      case "share":
+        void sharePost(transition.post);
+        break;
+    }
+  }, [deleteOwnPost, openEditPost, openWorkoutDetails, presentModeration, sharePost]);
 
   const closeRunnerSearch = useCallback(() => {
     if (returnToPrivacy === "1") {
@@ -412,11 +671,10 @@ export default function SocialScreen() {
             ? "FOLLOWERS"
             : null;
       if (!visibility) {
-        setModerationTarget(null);
-        Alert.alert(
+        closeModeration(() => Alert.alert(
           "Sharing is turned off",
           "Your Settings are set to Don't share. Choose Followers, Everyone, or Only me in Settings to share this workout.",
-        );
+        ));
         return;
       }
       const response = await socialAPI.updateWorkoutPost(post.id, { visibility });
@@ -430,14 +688,13 @@ export default function SocialScreen() {
       }
       setMyPosts((current) => current.map((item) => item.id === post.id ? updatedPost : item));
       publishSocialPostPatch(post.id, updatedPost);
-      setModerationTarget(null);
+      closeModeration();
     } catch (error) {
-      setModerationTarget(null);
-      Alert.alert("Unable to share workout", getBackendErrorMessage(error, "Could not update this workout's audience."));
+      closeModeration(() => Alert.alert("Unable to share workout", getBackendErrorMessage(error, "Could not update this workout's audience.")));
     } finally {
       setModerationBusy(false);
     }
-  }, []);
+  }, [closeModeration]);
 
   useEffect(() => {
     if (myPostsVisible) void loadMyPosts();
@@ -588,8 +845,7 @@ export default function SocialScreen() {
   }, []);
 
   const blockRunnerFromSearch = useCallback((runner: ConnectionUser) => {
-    setModerationTarget(null);
-    Alert.alert("Block runner?", `You and ${runner.full_name || runner.username} will no longer see each other in Connections.`, [
+    closeModeration(() => Alert.alert("Block runner?", `You and ${runner.full_name || runner.username} will no longer see each other in Connections.`, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Block",
@@ -602,8 +858,8 @@ export default function SocialScreen() {
           }).catch((error) => Alert.alert("Unable to block runner", getBackendErrorMessage(error)));
         },
       },
-    ]);
-  }, []);
+    ]));
+  }, [closeModeration]);
 
   const reportComment = useCallback((comment: SocialComment, anchor: { x: number; y: number; width: number; height: number }) => openModeration(comment.author, "comment", "COMMENT", comment.id, anchor), [openModeration]);
   const deleteComment = useCallback((comment: SocialComment) => {
@@ -696,7 +952,7 @@ export default function SocialScreen() {
       isLiking={likingPostIds.has(item.id)}
       onLike={() => void handleLike(item)}
       onComments={() => void openComments(item)}
-      onDetails={() => void openWorkoutDetails(item)}
+      onDetails={(anchor) => void openWorkoutDetails(item, anchor)}
       onShare={() => void sharePost(item)}
       onMore={(anchor) => openPostActions(item, anchor)}
       onAuthorPress={() => router.push({ pathname: "/(app)/runner/[id]", params: { id: String(item.author.id) } })}
@@ -865,9 +1121,11 @@ export default function SocialScreen() {
         </SafeAreaView>
       </Modal>
 
-      <Modal
+      <OriginZoomModal
         visible={detailsPost !== null}
-        animationType="slide"
+        transparent
+        launchOrigin={detailsLaunchOrigin}
+        onExitComplete={() => setDetailsLaunchOrigin(undefined)}
         onRequestClose={closeWorkoutDetails}
       >
         <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
@@ -877,7 +1135,16 @@ export default function SocialScreen() {
             </TouchableOpacity>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Workout details</Text>
             {workoutDetailSegments.length > 0 ? (
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Open split details" onPress={() => setWorkoutBreakdownVisible(true)} style={styles.modalBack}>
+              <TouchableOpacity
+                ref={workoutBreakdownButtonRef}
+                accessibilityRole="button"
+                accessibilityLabel="Open split details"
+                onPress={() => launchFromView(workoutBreakdownButtonRef.current, (launchOrigin) => {
+                  setWorkoutBreakdownLaunchOrigin(launchOrigin);
+                  setWorkoutBreakdownVisible(true);
+                })}
+                style={styles.modalBack}
+              >
                 <Feather name="list" size={19} color={colors.primary} />
               </TouchableOpacity>
             ) : <View style={styles.modalBack} />}
@@ -961,7 +1228,7 @@ export default function SocialScreen() {
             </ScrollView>
           ) : null}
         </SafeAreaView>
-      </Modal>
+      </OriginZoomModal>
       <ActivitySplitsModal
         visible={workoutBreakdownVisible}
         loading={false}
@@ -970,8 +1237,11 @@ export default function SocialScreen() {
         laps={[]}
         extraSplits={[]}
         distanceUnit={distanceUnit}
+        transparent
+        launchOrigin={workoutBreakdownLaunchOrigin}
         onClose={() => setWorkoutBreakdownVisible(false)}
         onRetry={() => {}}
+        onExitComplete={() => setWorkoutBreakdownLaunchOrigin(undefined)}
       />
 
       <Modal
@@ -1041,9 +1311,11 @@ export default function SocialScreen() {
         </SafeAreaView>
       </Modal>
 
-      <Modal
+      <OriginZoomModal
         visible={editingPost !== null}
-        animationType="slide"
+        transparent
+        launchOrigin={editPostLaunchOrigin}
+        onExitComplete={() => setEditPostLaunchOrigin(undefined)}
         onRequestClose={() => setEditingPost(null)}
       >
         <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
@@ -1123,35 +1395,97 @@ export default function SocialScreen() {
           </ScrollView>
           </KeyboardAvoidingView>
         </SafeAreaView>
-      </Modal>
+      </OriginZoomModal>
 
       <OriginZoomModal
+        visible={deleteConfirmationVisible}
+        transparent
+        launchOrigin={pendingDeletePost?.launchOrigin}
+        onExitComplete={() => setPendingDeletePost(null)}
+        onRequestClose={() => setDeleteConfirmationVisible(false)}
+      >
+        <SafeAreaView edges={["top", "bottom", "left", "right"]} style={[styles.deleteConfirmationOverlay, { backgroundColor: "rgba(0,0,0,0.58)" }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel delete confirmation"
+            onPress={() => setDeleteConfirmationVisible(false)}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[styles.deleteConfirmationCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.deleteConfirmationTitle, { color: colors.text }]}>Delete post?</Text>
+            <Text style={[styles.deleteConfirmationMessage, { color: colors.textSecondary }]}>
+              This removes the post from Connections and My Posts. The workout will remain in your history.
+            </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={deletePostBusy}
+              onPress={() => void confirmDeleteOwnPost()}
+              style={[styles.deleteConfirmationAction, { backgroundColor: "#E5484D", opacity: deletePostBusy ? 0.6 : 1 }]}
+            >
+              {deletePostBusy
+                ? <ActivityIndicator size="small" color="#FFFFFF" />
+                : <Text style={styles.deleteConfirmationActionText}>Delete post</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={deletePostBusy}
+              onPress={() => setDeleteConfirmationVisible(false)}
+              style={[styles.deleteConfirmationCancel, { backgroundColor: colors.background, borderColor: colors.border }]}
+            >
+              <Text style={[styles.deleteConfirmationCancelText, { color: colors.text }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      </OriginZoomModal>
+
+      <Modal
         visible={moderationTarget !== null}
         transparent
-        launchOrigin={moderationTarget?.anchor}
-        onRequestClose={() => setModerationTarget(null)}
+        animationType="none"
+        statusBarTranslucent
+        onShow={() => {
+          moderationModalShownRef.current = true;
+          animateModerationIn();
+        }}
+        onRequestClose={() => closeModeration()}
       >
         <KeyboardAvoidingView
           style={styles.moderationKeyboardAvoiding}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
           keyboardVerticalOffset={0}
         >
-        <View
-          style={styles.moderationOverlay}
-          onLayout={(event) => setModerationViewportHeight(event.nativeEvent.layout.height)}
+        <Animated.View
+          style={[styles.moderationOverlay, { opacity: moderationOpacity }]}
         >
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setModerationTarget(null)} accessibilityLabel="Close options" />
+          <Pressable
+            style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
+            onPress={() => closeModeration()}
+            accessibilityLabel="Close options"
+          />
           {moderationTarget ? (
-            <View
+            <Animated.View
+              onLayout={(event) => {
+                moderationPopoverBoundsRef.current = {
+                  width: event.nativeEvent.layout.width,
+                  height: event.nativeEvent.layout.height,
+                };
+                if (moderationModalShownRef.current) animateModerationIn();
+              }}
               style={[
                 styles.moderationPopover,
                 {
-                  width: Math.min(windowWidth - 24, 276),
-                  top: Math.max(8, Math.min(moderationTarget.anchor.y + moderationTarget.anchor.height + 6, (moderationViewportHeight || windowHeight) - (moderationTarget.step === "report" ? 450 : 236))),
-                  right: Math.max(12, windowWidth - moderationTarget.anchor.x - moderationTarget.anchor.width),
-                  maxHeight: (moderationViewportHeight || windowHeight) - Math.max(8, Math.min(moderationTarget.anchor.y + moderationTarget.anchor.height + 6, (moderationViewportHeight || windowHeight) - (moderationTarget.step === "report" ? 450 : 236))) - 12,
+                  left: moderationPopoverPosition.left,
+                  top: moderationPopoverPosition.top,
+                  width: moderationPopoverPosition.width,
+                  maxHeight: moderationPopoverPosition.maxHeight,
                   backgroundColor: colors.surface,
                   borderColor: colors.border,
+                  transformOrigin: [
+                    `${moderationTransformOrigin.xPercent}%`,
+                    `${moderationTransformOrigin.yPercent}%`,
+                    0,
+                  ],
+                  transform: [{ scaleX: moderationScaleX }, { scaleY: moderationScaleY }],
                 },
               ]}
             >
@@ -1178,71 +1512,126 @@ export default function SocialScreen() {
                 showsVerticalScrollIndicator={false}
               >
               {moderationTarget.step === "actions" ? (
-                moderationTarget.isOwnPost ? (
-                  <>
-                    {moderationTarget.post ? (
+                <>
+                  {moderationTarget.post ? (
+                    <>
                       <TouchableOpacity
-                        style={[styles.moderationAction, { borderColor: colors.border }]}
-                        onPress={() => openEditPost(moderationTarget.post!)}
-                      >
-                        <Feather name="edit-2" size={16} color={colors.primary} />
-                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Edit post</Text>
-                        <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                      </TouchableOpacity>
-                    ) : null}
-                    <TouchableOpacity
-                      style={[styles.moderationAction, { borderColor: colors.border }]}
-                      onPress={() => {
-                        if (moderationTarget.post) void updateWorkoutAudience(moderationTarget.post);
-                      }}
-                    >
-                      <Feather name="share" size={16} color={colors.primary} />
-                      <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
-                      <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.moderationAction, { borderColor: colors.border }]}
-                      onPress={() => deleteOwnPost(moderationTarget.targetId)}
-                    >
-                      <Feather name="trash-2" size={16} color="#E5484D" />
-                      <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Delete post</Text>
-                      <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <>
-                    {moderationTarget.kind === "runner" ? (
-                      <TouchableOpacity
-                        style={[styles.moderationAction, { borderColor: colors.border }]}
-                        onPress={() => blockRunnerFromSearch(moderationTarget.user)}
-                      >
-                        <Feather name="user-x" size={16} color="#E5484D" />
-                        <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Block runner</Text>
-                        <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                      </TouchableOpacity>
-                    ) : null}
-                    {moderationTarget.kind === "workout"
-                      && !moderationTarget.post?.is_mine ? (
-                      <TouchableOpacity
-                        style={[styles.moderationAction, { borderColor: colors.border }]}
+                        ref={postDetailsActionRef}
+                        style={styles.moderationAction}
                         onPress={() => {
                           const post = moderationTarget.post;
-                          setModerationTarget(null);
-                          if (post) void sharePost(post);
+                          if (!post) return;
+                          launchFromView(postDetailsActionRef.current, (launchOrigin) => {
+                            pendingMenuTransitionRef.current = { kind: "details", post, launchOrigin };
+                            closeModeration(handleModerationExitComplete);
+                          });
                         }}
                       >
-                        <Feather name="share" size={16} color={colors.primary} />
-                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
-                        <Feather name="chevron-right" size={16} color={colors.textTertiary} />
+                        <Feather name="activity" size={17} color={colors.textSecondary} />
+                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Post details</Text>
                       </TouchableOpacity>
-                    ) : null}
-                    <TouchableOpacity style={[styles.moderationAction, { borderColor: colors.border }]} onPress={() => { setModerationError(null); setModerationSuccessMessage(null); setModerationTarget((current) => current ? { ...current, step: "report" } : null); }}>
-                      <Feather name="flag" size={16} color={colors.textSecondary} />
-                      <Text style={[styles.moderationActionText, { color: colors.text }]}>Report {moderationTarget.kind === "runner" ? "runner" : moderationTarget.kind}</Text>
-                      <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                  </>
-                )
+                      <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                    </>
+                  ) : null}
+                  {moderationTarget.isOwnPost ? (
+                    <>
+                      {moderationTarget.post ? (
+                        <>
+                          <TouchableOpacity
+                            ref={editPostActionRef}
+                            style={styles.moderationAction}
+                            onPress={() => {
+                              const post = moderationTarget.post;
+                              if (!post) return;
+                              launchFromView(editPostActionRef.current, (launchOrigin) => {
+                                pendingMenuTransitionRef.current = { kind: "edit", post, launchOrigin };
+                                closeModeration(handleModerationExitComplete);
+                              });
+                            }}
+                          >
+                            <Feather name="edit-2" size={17} color={colors.textSecondary} />
+                            <Text style={[styles.moderationActionText, { color: colors.text }]}>Edit post</Text>
+                          </TouchableOpacity>
+                          <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                        </>
+                      ) : null}
+                      <TouchableOpacity
+                        style={styles.moderationAction}
+                        onPress={() => {
+                          if (moderationTarget.post) void updateWorkoutAudience(moderationTarget.post);
+                        }}
+                      >
+                        <Feather name="share" size={17} color={colors.textSecondary} />
+                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
+                      </TouchableOpacity>
+                      <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                      <TouchableOpacity
+                        ref={deletePostActionRef}
+                        style={styles.moderationAction}
+                        onPress={() => launchFromView(deletePostActionRef.current, (launchOrigin) => {
+                          pendingMenuTransitionRef.current = {
+                            kind: "delete",
+                            postId: moderationTarget.targetId,
+                            launchOrigin,
+                          };
+                          closeModeration(handleModerationExitComplete);
+                        })}
+                      >
+                        <Feather name="trash-2" size={17} color="#E5484D" />
+                        <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Delete post</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      {moderationTarget.kind === "runner" ? (
+                        <>
+                          <TouchableOpacity
+                            style={styles.moderationAction}
+                            onPress={() => blockRunnerFromSearch(moderationTarget.user)}
+                          >
+                            <Feather name="user-x" size={17} color="#E5484D" />
+                            <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Block runner</Text>
+                          </TouchableOpacity>
+                          <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                        </>
+                      ) : null}
+                      {moderationTarget.kind === "workout" && !moderationTarget.post?.is_mine ? (
+                        <>
+                          <TouchableOpacity
+                            style={styles.moderationAction}
+                            onPress={() => {
+                              const post = moderationTarget.post;
+                              if (!post) return;
+                              pendingMenuTransitionRef.current = { kind: "share", post };
+                              closeModeration(handleModerationExitComplete);
+                            }}
+                          >
+                            <Feather name="share" size={17} color={colors.textSecondary} />
+                            <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
+                          </TouchableOpacity>
+                          <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                        </>
+                      ) : null}
+                      <TouchableOpacity
+                        ref={reportPostActionRef}
+                        style={styles.moderationAction}
+                        onPress={() => launchFromView(reportPostActionRef.current, (launchOrigin) => {
+                          setModerationError(null);
+                          setModerationSuccessMessage(null);
+                          pendingMenuTransitionRef.current = {
+                            kind: "report",
+                            target: moderationTarget,
+                            launchOrigin,
+                          };
+                          closeModeration(handleModerationExitComplete);
+                        })}
+                      >
+                        <Feather name="flag" size={17} color={colors.textSecondary} />
+                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Report {moderationTarget.kind === "runner" ? "runner" : moderationTarget.kind}</Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
+                </>
               ) : moderationTarget.step === "report" ? (
                 <>
                   <Text style={[styles.moderationSectionLabel, { color: colors.textSecondary }]}>Choose a reason</Text>
@@ -1274,17 +1663,17 @@ export default function SocialScreen() {
               ) : (
                 <>
                   <Text style={[styles.moderationBody, { color: colors.textSecondary }]}>{moderationSuccessMessage || "Thanks. Your report was sent privately to the moderation team."}</Text>
-                  <TouchableOpacity onPress={() => setModerationTarget(null)} style={[styles.moderationPrimary, { backgroundColor: colors.primary }]}>
+                  <TouchableOpacity onPress={() => closeModeration()} style={[styles.moderationPrimary, { backgroundColor: colors.primary }]}>
                     <Text style={[styles.moderationPrimaryText, { color: colors.primaryText }]}>Done</Text>
                   </TouchableOpacity>
                 </>
               )}
               </ScrollView>
-            </View>
+            </Animated.View>
           ) : null}
-        </View>
+        </Animated.View>
         </KeyboardAvoidingView>
-      </OriginZoomModal>
+      </Modal>
       <Modal
         visible={themedMessage !== null}
         transparent
@@ -1379,8 +1768,8 @@ const styles = StyleSheet.create({
   detailsCaption: { fontSize: 14, lineHeight: 20 },
   detailsLoadError: { fontSize: 12, lineHeight: 17 },
   moderationKeyboardAvoiding: { flex: 1 },
-  moderationOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.12)" },
-  moderationPopover: { position: "absolute", minHeight: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 12, shadowColor: "#000", shadowOpacity: 0.25, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 18 },
+  moderationOverlay: { flex: 1 },
+  moderationPopover: { position: "absolute", minHeight: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 6, shadowColor: "#000000", shadowOpacity: 0.2, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 18 },
   moderationContentScroll: { flexGrow: 0, flexShrink: 1, maxHeight: "100%" },
   moderationContent: { flexGrow: 0 },
   moderationHeading: { flexDirection: "row", alignItems: "center", marginBottom: 10, gap: 9 },
@@ -1388,8 +1777,9 @@ const styles = StyleSheet.create({
   moderationHeadingText: { flex: 1 },
   moderationTitle: { fontSize: 14, fontWeight: "800" },
   moderationSubtitle: { fontSize: 11, marginTop: 2 },
-  moderationAction: { minHeight: 42, borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", gap: 9, marginTop: 7 },
-  moderationActionText: { flex: 1, fontSize: 12, fontWeight: "600" },
+  moderationAction: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, borderRadius: 9 },
+  moderationActionText: { flex: 1, fontSize: 14, fontWeight: "600" },
+  moderationDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: 8, marginVertical: 4 },
   moderationSectionLabel: { fontSize: 11, fontWeight: "600", marginBottom: 4 },
   moderationReasonList: { maxHeight: 206 },
   moderationReasonRow: { minHeight: 34, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
@@ -1401,6 +1791,14 @@ const styles = StyleSheet.create({
   moderationPrimaryText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   moderationCancel: { minHeight: 32, alignItems: "center", justifyContent: "center" },
   moderationCancelText: { fontSize: 12, fontWeight: "600" },
+  deleteConfirmationOverlay: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 },
+  deleteConfirmationCard: { width: "100%", maxWidth: 380, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 18, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 14 },
+  deleteConfirmationTitle: { fontSize: 16, fontWeight: "800" },
+  deleteConfirmationMessage: { fontSize: 13, lineHeight: 19, marginTop: 8 },
+  deleteConfirmationAction: { minHeight: 44, borderRadius: 11, alignItems: "center", justifyContent: "center", marginTop: 16 },
+  deleteConfirmationActionText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  deleteConfirmationCancel: { minHeight: 42, borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, alignItems: "center", justifyContent: "center", marginTop: 8 },
+  deleteConfirmationCancelText: { fontSize: 13, fontWeight: "600" },
   messageOverlay: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.58)" },
   messageCard: { width: "100%", maxWidth: 380, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 18, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 14 },
   messageTitle: { fontSize: 16, fontWeight: "800" },

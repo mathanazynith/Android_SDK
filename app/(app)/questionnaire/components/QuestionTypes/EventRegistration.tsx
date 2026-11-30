@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useCallback, useRef } from "react";
-import { View, Text, TextInput, StyleSheet } from "react-native";
+import { View, Text, TextInput, StyleSheet, Pressable } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import DatePicker from "../../QuestionTypes/DatePicker";
 import DistanceTimePaceSelector from "../../QuestionTypes/DistanceTimePaceSelector";
@@ -67,6 +67,18 @@ export interface RacePrediction {
   required_improvement?: string;
   required_improvement_percent?: number;
   modelled_adaptation_percent?: number;
+  plan_options?: {
+    aggressive?: RacePredictionPlanOption;
+    system_predicted?: RacePredictionPlanOption;
+  };
+}
+
+export interface RacePredictionPlanOption {
+  target_time?: string;
+  training_sequence?: {
+    recommended_plan_name?: string;
+    recommended_plan_duration_weeks?: number;
+  };
 }
 
 const formatPercent = (value?: number) =>
@@ -79,10 +91,12 @@ export function RacePredictionCard({
   prediction,
   isLoading = false,
   error,
+  onSelectTime,
 }: {
   prediction?: RacePrediction | null;
   isLoading?: boolean;
   error?: string | null;
+  onSelectTime?: (time: string) => void;
 }) {
   const { colors } = useTheme();
   if (!isLoading && !prediction && !error) return null;
@@ -146,6 +160,37 @@ export function RacePredictionCard({
               </View>
             ))}
           </View>
+          {goalStatus === "BORDERLINE" && prediction.plan_options && onSelectTime ? (
+            <View style={styles.planOptions}>
+              <Text style={[styles.predictionLabel, { color: colors.textSecondary }]}>
+                Choose a suggested time or adjust the time above
+              </Text>
+              {(["aggressive", "system_predicted"] as const).map((key) => {
+                const option = prediction.plan_options?.[key];
+                if (!option?.target_time) return null;
+                const title = key === "system_predicted" ? "System-predicted time" : "Aggressive goal time";
+                const planName = option.training_sequence?.recommended_plan_name;
+                const duration = option.training_sequence?.recommended_plan_duration_weeks;
+                return (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="button"
+                    onPress={() => onSelectTime(option.target_time!)}
+                    style={[styles.planOption, { backgroundColor: colors.surfaceRaised, borderColor: colors.border }]}
+                  >
+                    <Text style={[styles.planOptionTitle, { color: colors.textPrimary }]}>{title}</Text>
+                    <Text style={[styles.planOptionTime, { color: colors.textPrimary }]}>{option.target_time}</Text>
+                    <Text style={[styles.planOptionAction, { color: colors.primary }]}>Use time</Text>
+                    {planName ? (
+                      <Text style={[styles.predictionMessage, { color: colors.textSecondary }]}>
+                        {planName}{duration ? ` · ${duration} weeks` : ""}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
         </>
       ) : error ? (
         <Text style={[styles.predictionMessage, { color: colors.textSecondary }]}>{error}</Text>
@@ -405,7 +450,15 @@ const EventRegistration: React.FC<EventRegistrationProps> = ({
         <Text key={message} style={styles.validationText}>{message}</Text>
       ))}
 
-      <RacePredictionCard prediction={racePrediction} isLoading={isRacePredictionLoading} error={racePredictionError} />
+      <RacePredictionCard
+        prediction={racePrediction}
+        isLoading={isRacePredictionLoading}
+        error={racePredictionError}
+        onSelectTime={(time) => {
+          setTargetTime(time);
+          emitChange({ targetTime: time });
+        }}
+      />
     </View>
   );
 };
@@ -463,6 +516,11 @@ const styles = StyleSheet.create({
   predictionRow: { flexDirection: "row", justifyContent: "space-between", gap: 10 },
   predictionLabel: { flex: 1, fontSize: 14 },
   predictionValue: { fontSize: 14, fontWeight: "700", textAlign: "right" },
+  planOptions: { gap: 8, marginTop: 4 },
+  planOption: { borderWidth: 1, borderRadius: 10, padding: 12, gap: 3 },
+  planOptionTitle: { fontSize: 14, fontWeight: "600" },
+  planOptionTime: { fontSize: 16, fontWeight: "700" },
+  planOptionAction: { fontSize: 14, fontWeight: "700", position: "absolute", right: 12, top: 31 },
 });
 
 export default EventRegistration;

@@ -15,8 +15,8 @@ import {
 } from '../../../src/services/planBenchmarkStore';
 import { formatDistanceFromMeters } from '../../../src/utils/activityUnitFormatters';
 import { formatDistanceMeters } from '../../../src/utils/distance';
-import { formatPaceForUnit, type DistanceUnitType } from '../../../src/utils/workoutCalculations';
 import { resolvePlanWeekSelection } from '../../../src/utils/trainingPlanSelection';
+import { formatPaceForUnit, type DistanceUnitType } from '../../../src/utils/workoutCalculations';
 import { getDistanceUnitCode } from '../../../utils/distanceUnit';
 import Timeline from '../calendar/components/Timeline';
 import TrainingCalendarCard from '../calendar/components/TrainingCalendarCard';
