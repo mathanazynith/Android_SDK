@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, {
   Circle,
@@ -36,6 +37,7 @@ export interface WorkoutShareCardProps {
   isEditable?: boolean;
   showRouteThumbnail?: boolean;
   gender?: string | null;
+  locationLabel?: string | null;
   onTitleChange?: (text: string) => void;
   onSubtitleChange?: (text: string) => void;
   onPressCard?: () => void;
@@ -189,6 +191,7 @@ export const WorkoutShareCard = React.forwardRef<View, WorkoutShareCardProps>(({
   isEditable = false,
   showRouteThumbnail = true,
   gender,
+  locationLabel,
   onTitleChange,
   onSubtitleChange,
   onPressCard,
@@ -458,6 +461,27 @@ export const WorkoutShareCard = React.forwardRef<View, WorkoutShareCardProps>(({
 
         {/* 4. Bottom Data HUD (Styled to match the Theme Artwork Glass Capsule) */}
         <View pointerEvents={onPressCard ? 'none' : 'auto'} style={styles.hudContainer}>
+          {locationLabel ? (
+            <View
+              style={[
+                styles.locationBadge,
+                {
+                  maxWidth: miniRoute && miniRoute.pathD ? cardWidth - 112 : cardWidth - 28,
+                  borderColor: activeBorderColor,
+                  backgroundColor: activeMiniMapBg,
+                },
+              ]}
+            >
+              <Feather name="map-pin" size={11} color={activeIconColor} />
+              <Text
+                style={styles.locationBadgeText}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {locationLabel}
+              </Text>
+            </View>
+          ) : null}
           <LinearGradient
             colors={activeHudGradient}
             start={{ x: 0, y: 0 }}
@@ -618,6 +642,29 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
     borderBottomWidth: 0,
     minWidth: 100,
+  },
+  locationBadge: {
+    alignSelf: 'flex-start',
+    marginBottom: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.45,
+    shadowRadius: 4,
+    elevation: 6,
+  },
+  locationBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+    flexShrink: 1,
   },
   miniMapContainer: {
     position: 'absolute',

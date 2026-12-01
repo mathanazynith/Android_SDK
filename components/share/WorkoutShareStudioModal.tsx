@@ -24,6 +24,7 @@ import { shareActivityAsGpx } from '../../src/services/gpxFileExport';
 import { RunningCoordinate } from '../../src/types/running';
 import { buildGoogleMapsRouteUrl, formatWorkoutSharePost, parseCoordinate } from '../../src/utils/googleMapsRouteUrl';
 import { decodePolyline } from '../../src/utils/polylineDecoder';
+import { reverseGeocodePlaceAndDistrict } from '../../src/utils/reverseGeocodeLocation';
 import { formatDurationMmSs as formatDuration } from '../../src/utils/splitFormatters';
 import { WorkoutShareCard } from './WorkoutShareCard';
 import { WORKOUT_SHARE_THEMES, WorkoutShareTheme } from './workoutShareThemes';
@@ -74,6 +75,7 @@ export const WorkoutShareStudioModal: React.FC<WorkoutShareStudioModalProps> = (
   const [isExportingGpx, setIsExportingGpx] = useState(false);
   const [isSharingImage, setIsSharingImage] = useState(false);
   const [isSharingText, setIsSharingText] = useState(false);
+  const [locationLabel, setLocationLabel] = useState<string | null>(null);
 
   const handleCustomTitleChange = (text: string) => {
     setCustomTitle(text.slice(0, 20));
@@ -128,6 +130,34 @@ export const WorkoutShareStudioModal: React.FC<WorkoutShareStudioModalProps> = (
   const googleMapsUrl = useMemo(() => {
     return buildGoogleMapsRouteUrl(coordinates);
   }, [coordinates]);
+
+  // Fetch "Place, District" from GPX coordinates when modal is open
+  React.useEffect(() => {
+    if (!visible || coordinates.length === 0) {
+      if (coordinates.length === 0) {
+        setLocationLabel(null);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const anchor = coordinates[0];
+    reverseGeocodePlaceAndDistrict(anchor.latitude, anchor.longitude)
+      .then((label) => {
+        if (!cancelled) {
+          setLocationLabel(label);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocationLabel(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, coordinates]);
 
   // Distance formatting
   const distanceKm = useMemo(() => {
@@ -346,6 +376,7 @@ export const WorkoutShareStudioModal: React.FC<WorkoutShareStudioModalProps> = (
               isEditable
               showRouteThumbnail={showRouteThumbnail}
               gender={user?.profile?.gender}
+              locationLabel={locationLabel}
               onTitleChange={handleCustomTitleChange}
               onSubtitleChange={handleCustomSubtitleChange}
               onPressCard={handleShareImage}
