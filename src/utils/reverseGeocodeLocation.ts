@@ -6,8 +6,8 @@ function formatPlaceAndDistrict(
   place?: string | null,
   district?: string | null
 ): string | null {
-  const cleanPlace = (place ?? '').trim();
-  const cleanDistrict = (district ?? '').trim();
+  const cleanPlace = (place ?? '').replace(/^Zone\s+\d+\s+/i, '').trim();
+  const cleanDistrict = (district ?? '').replace(/\s+District$/i, '').trim();
 
   if (cleanPlace && cleanDistrict) {
     if (cleanPlace.toLowerCase() === cleanDistrict.toLowerCase()) {

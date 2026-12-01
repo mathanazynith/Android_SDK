@@ -379,7 +379,6 @@ export const WorkoutShareStudioModal: React.FC<WorkoutShareStudioModalProps> = (
               locationLabel={locationLabel}
               onTitleChange={handleCustomTitleChange}
               onSubtitleChange={handleCustomSubtitleChange}
-              onPressCard={handleShareImage}
             />
           </View>
 
