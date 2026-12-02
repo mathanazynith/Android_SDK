@@ -111,6 +111,10 @@ const formatDistance = (metres: number | null, unit: DistanceUnitType) => {
   if (metres == null) return '';
   return unit === 'mi' ? formatDistanceFromMeters(metres, unit) : formatDistanceMeters(metres);
 };
+const formatPlanDistance = (metres: number | null) => {
+  if (metres == null || !Number.isFinite(metres) || metres < 0) return '';
+  return metres < 1000 ? `${Math.round(metres)} m` : `${(metres / 1000).toFixed(2)} km`;
+};
 
 const toWorkoutDetail = (
   workout: CurrentWorkout,
@@ -155,6 +159,13 @@ const toWorkoutDetail = (
     ? Boolean(dbMatch.is_benchmark)
     : Boolean(workout.is_benchmark);
   const workoutDbId = dbMatch?.id || (workout as any).id || (workout as any).workout_id || assignment?.workoutDbId;
+  const repDistanceTotal = workout.segments.reduce((total, segment) => (
+    segment.rep_distance != null && Number.isFinite(segment.rep_distance)
+      ? total + segment.rep_distance * Math.max(1, segment.repeats || 1)
+      : total
+  ), 0);
+  const hasRepDistance = workout.segments.some((segment) => segment.rep_distance != null);
+  const planDistanceMeters = hasRepDistance ? repDistanceTotal : workout.distance;
 
   return {
     id: workoutId,
@@ -189,8 +200,8 @@ const toWorkoutDetail = (
     estimatedCalories: '',
     targetPace: formatPaceForUnit(workout.target_pace, workout.pace_unit, distanceUnit),
     heartRateZone: workout.zone,
-    distance: formatDistance(workout.distance, distanceUnit),
-    distanceMeters: workout.distance,
+    distance: formatPlanDistance(planDistanceMeters),
+    distanceMeters: planDistanceMeters,
     notes: workout.notes,
     segments: workout.segments.map((segment) => ({
       order: segment.segment_order,
