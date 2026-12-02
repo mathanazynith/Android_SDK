@@ -2,14 +2,15 @@ import { Alert } from '@/components/ThemedAlert';
 import { Feather } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import { LinearGradient } from "expo-linear-gradient";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, TouchableWithoutFeedback, View } from "react-native";
+import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, TouchableWithoutFeedback, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppInput } from "../../../components/common/AppInput";
 import { RunningLoader } from "../../../components/common/RunningLoader";
 import ThemedCalendarPicker from "../../../components/common/ThemedCalendarPicker";
 import MotionEntrance from "../../../components/MotionEntrance";
+import { useTabZoomTransitionClose } from "../../../components/navigation/TabZoomTransition";
 import { BRAND_GREEN, useTheme } from "../../../contexts/ThemeContext";
 import { resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
@@ -52,6 +53,7 @@ const parseHeight = (value: string, unitSystem: "standard" | "imperial") => {
 
 export default function EditProfileScreen() {
   const { colors } = useTheme();
+  const closeTransition = useTabZoomTransitionClose();
   const { user, updateProfile, uploadProfilePicture, refreshProfile } = useAuth();
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ScrollView | null>(null);
@@ -156,22 +158,36 @@ export default function EditProfileScreen() {
 
   const openPictureOptions = () => setShowPictureOptions(true);
 
-  const handleClose = () => {
-    const returnToProfile = () => {
+  const navigateBack = useCallback(() => {
+    const close = () => {
       if (router.canGoBack()) router.back();
       else router.replace("/(app)/profile/info");
     };
+    if (closeTransition) closeTransition(close);
+    else close();
+  }, [closeTransition]);
 
+  const handleClose = useCallback(() => {
     if (!hasChanges) {
-      returnToProfile();
+      navigateBack();
       return;
     }
 
     Alert.alert("Discard changes?", "Your profile edits haven't been saved.", [
       { text: "Keep editing", style: "cancel" },
-      { text: "Discard", style: "destructive", onPress: returnToProfile },
+      { text: "Discard", style: "destructive", onPress: navigateBack },
     ]);
-  };
+  }, [hasChanges, navigateBack]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        handleClose();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [handleClose]),
+  );
 
   const handleUpdate = async () => {
     if (!username.trim()) { Alert.alert("Validation Error", "Username is required"); return; }
@@ -181,10 +197,7 @@ export default function EditProfileScreen() {
       Alert.alert("Success", "Profile updated successfully", [
         {
           text: "OK",
-          onPress: () => {
-            if (router.canGoBack()) router.back();
-            else router.replace("/(app)/profile/info");
-          },
+          onPress: navigateBack,
         },
       ]);
     } catch (error: any) { Alert.alert("Update Failed", error?.response?.data?.message || "Something went wrong"); }

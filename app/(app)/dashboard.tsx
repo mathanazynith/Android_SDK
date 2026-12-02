@@ -540,6 +540,7 @@ export default function DashboardScreen() {
             badgeCount={unreadCount ?? 0}
           />
           <TouchableOpacity
+            ref={settingsShortcutRef}
             style={[
               styles.headerButton,
               {

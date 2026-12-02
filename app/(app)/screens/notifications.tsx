@@ -1,10 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
 import {
+  BackHandler,
   Image,
   LayoutAnimation,
   Pressable,
@@ -18,6 +19,7 @@ import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeabl
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RunningLoader } from '../../../components/common/RunningLoader';
+import { useTabZoomTransitionClose } from '../../../components/navigation/TabZoomTransition';
 import { useNotifications } from '../../../contexts/NotificationContext';
 import { BRAND_GREEN, useTheme } from '../../../contexts/ThemeContext';
 import { useAuth } from '../../../service/auth';
@@ -52,6 +54,7 @@ const UNDO_WINDOW_MS = 5_000;
   };
   
 export default function NotificationsScreen() {
+    const closeTransition = useTabZoomTransitionClose();
     const { colors, isDark } = useTheme();
     const { user } = useAuth();
     const userId = user?.id ?? null;
@@ -81,6 +84,21 @@ export default function NotificationsScreen() {
       message: string;
     } | null>(null);
     const activeUserId = useRef(userId);
+    const closeScreen = useCallback(() => {
+      if (closeTransition) closeTransition(() => router.back());
+      else router.back();
+    }, [closeTransition]);
+
+    useFocusEffect(
+      useCallback(() => {
+        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+          closeScreen();
+          return true;
+        });
+        return () => subscription.remove();
+      }, [closeScreen]),
+    );
+
     useEffect(() => {
       activeUserId.current = userId;
     }, [userId]);
@@ -231,7 +249,7 @@ export default function NotificationsScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Go back"
-            onPress={() => router.back()}
+            onPress={closeScreen}
             style={styles.backButton}
           >
             <Feather name="arrow-left" size={21} color={colors.text} />

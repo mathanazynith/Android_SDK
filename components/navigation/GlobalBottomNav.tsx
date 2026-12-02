@@ -143,7 +143,8 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
   const pathname = usePathname();
   const globalParams = useGlobalSearchParams();
   const selfProfileTab = globalParams.selfProfile === '1';
-  const isProfileInfoPath = pathname.replace('/(app)', '') === '/profile/info';
+  const currentPath = pathname.replace('/(app)', '');
+  const isProfileInfoPath = currentPath === '/profile/info' || currentPath === '/profile-info';
   const isSelfProfilePath = pathname.includes('/runner/') && selfProfileTab;
   const { colors, isDark } = useTheme();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();

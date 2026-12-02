@@ -2,10 +2,13 @@ import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect } from "expo-router";
 import React from "react";
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { BackHandler, Image, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { RunningLoader } from "../../../components/common/RunningLoader";
 import MotionEntrance from "../../../components/MotionEntrance";
+import OriginZoomModal from "../../../components/navigation/OriginZoomModal";
+import { useTabZoomTransitionClose } from "../../../components/navigation/TabZoomTransition";
+import { getTabLaunchParams, launchFromView, type DashboardLaunchOrigin } from "../../../components/navigation/dashboardLaunchTransition";
 import { BRAND_GREEN, useTheme } from "../../../contexts/ThemeContext";
 import { resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
@@ -78,9 +81,14 @@ const formatSubscriptionAmount = (subscription: UserSubscription) => {
 
 export default function ProfileScreen() {
   const { colors } = useTheme();
+  const closeTransition = useTabZoomTransitionClose();
   const { user } = useAuth();
   const [isProfilePicturePreviewVisible, setIsProfilePicturePreviewVisible] = React.useState(false);
+  const [profilePicturePreviewOrigin, setProfilePicturePreviewOrigin] = React.useState<DashboardLaunchOrigin>();
   const [activeSubscription, setActiveSubscription] = React.useState<UserSubscription | null>(null);
+  const profilePictureButtonRef = React.useRef<View | null>(null);
+  const editButtonRef = React.useRef<View | null>(null);
+  const subscriptionButtonRef = React.useRef<View | null>(null);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -105,10 +113,24 @@ export default function ProfileScreen() {
     }, []),
   );
 
-  const handleBackPress = () => {
-    if (router.canGoBack()) router.back();
-    else router.replace('/(app)/profile');
-  };
+  const handleBackPress = React.useCallback(() => {
+    const navigateBack = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace('/(app)/profile');
+    };
+    if (closeTransition) closeTransition(navigateBack);
+    else navigateBack();
+  }, [closeTransition]);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        handleBackPress();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [handleBackPress]),
+  );
 
   if (!user) {
     return (
@@ -167,9 +189,15 @@ export default function ProfileScreen() {
             </TouchableOpacity>
             <Text style={[styles.heroTitle, { color: colors.primaryText }]}>Profile</Text>
             <TouchableOpacity
+              ref={editButtonRef}
               accessibilityLabel="Edit profile"
               accessibilityRole="button"
-              onPress={() => router.push("/(app)/profile/edit")}
+              onPress={() => launchFromView(editButtonRef.current, (origin) => {
+                router.push({
+                  pathname: "/(app)/profile-edit",
+                  params: getTabLaunchParams(origin),
+                });
+              })}
               style={styles.editButton}
             >
               <Text style={[styles.editButtonText, { color: colors.primaryText }]}>Edit</Text>
@@ -178,9 +206,16 @@ export default function ProfileScreen() {
 
           <View style={styles.profileIdentity}>
             <TouchableOpacity
+              ref={profilePictureButtonRef}
               accessibilityRole={profilePictureUri ? "button" : undefined}
               accessibilityLabel={profilePictureUri ? "View profile picture" : undefined}
-              onPress={() => profilePictureUri && setIsProfilePicturePreviewVisible(true)}
+              onPress={() => {
+                if (!profilePictureUri) return;
+                launchFromView(profilePictureButtonRef.current, (origin) => {
+                  setProfilePicturePreviewOrigin(origin);
+                  setIsProfilePicturePreviewVisible(true);
+                });
+              }}
               disabled={!profilePictureUri}
               activeOpacity={profilePictureUri ? 0.85 : 1}
             >
@@ -195,9 +230,15 @@ export default function ProfileScreen() {
 
         <MotionEntrance delay={45}>
         <TouchableOpacity
+          ref={subscriptionButtonRef}
           accessibilityRole="button"
           accessibilityLabel={activeSubscription ? `Current plan, ${activeSubscription.plan_name_snapshot}, ${formatSubscriptionAmount(activeSubscription)}` : "Subscription plans"}
-          onPress={() => router.push('/(app)/profile/subscription')}
+          onPress={() => launchFromView(subscriptionButtonRef.current, (origin) => {
+            router.push({
+              pathname: "/(app)/profile-subscription",
+              params: getTabLaunchParams(origin),
+            });
+          })}
           style={[
             styles.subscriptionCard,
             activeSubscription && styles.activeSubscriptionCard,
@@ -257,11 +298,12 @@ export default function ProfileScreen() {
         </MotionEntrance>
 
       </ScrollView>
-        <Modal
+        <OriginZoomModal
           visible={isProfilePicturePreviewVisible && Boolean(profilePictureUri)}
           transparent
-          animationType="fade"
+          launchOrigin={profilePicturePreviewOrigin}
           onRequestClose={() => setIsProfilePicturePreviewVisible(false)}
+          onExitComplete={() => setProfilePicturePreviewOrigin(undefined)}
           statusBarTranslucent
         >
           <View style={styles.previewBackdrop}>
@@ -288,7 +330,7 @@ export default function ProfileScreen() {
               <Feather name="x" size={24} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
-        </Modal>
+        </OriginZoomModal>
     </SafeAreaView>
   );
 }
