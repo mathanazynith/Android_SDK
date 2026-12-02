@@ -1549,7 +1549,6 @@ export default function QuestionnaireScreen() {
                         undefined,
                         true
                       ),
-                      ...(racePredictionValidationMessage ? [racePredictionValidationMessage] : []),
                     ]
                   : [],
               }}

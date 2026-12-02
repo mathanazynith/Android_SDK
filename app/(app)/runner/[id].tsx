@@ -2,9 +2,9 @@ import { Feather, Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert,
   ActivityIndicator,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Pressable,
@@ -23,12 +23,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Avatar } from "../../../components/Avatar";
 import { RunningLoader } from "../../../components/common/RunningLoader";
+import { Alert } from "../../../src/components/ThemedAlert";
 import { FeedPostCard, formatDistance, sortSocialPosts } from "../../../components/social/FeedPostCard";
 import { PostCommentsModal } from "../../../components/social/PostInteractionModals";
 import ActivitySplitsModal from "../../../components/ActivitySplitsModal";
 import OriginZoomModal from "../../../components/navigation/OriginZoomModal";
 import { useTheme } from "../../../contexts/ThemeContext";
-import { getBackendErrorMessage } from "../../../service/api";
+import { getBackendErrorMessage, resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
 import {
   connectionsAPI,
@@ -46,7 +47,12 @@ import {
 import { publishSocialPostDeleted, publishSocialPostPatch, subscribeToSocialPostChanges } from "../../../src/services/socialPostEvents";
 import type { ActivitySegmentSplits } from "../../../src/types/activity";
 import { formatDurationHhMmSs } from "../../../src/utils/splitFormatters";
-import type { DashboardLaunchOrigin } from "../../../components/navigation/dashboardLaunchTransition";
+import {
+  getTabLaunchParams,
+  launchFromView,
+  measureViewOrigin,
+  type DashboardLaunchOrigin,
+} from "../../../components/navigation/dashboardLaunchTransition";
 
 const reportReasons: { value: ContentReportReason; label: string }[] = [
   { value: "SPAM", label: "Spam or scam" },
@@ -85,6 +91,10 @@ export default function RunnerProfileScreen() {
   const userId = Number(id);
   const profileLoadRequestId = useRef(0);
   const [profile, setProfile] = useState<ConnectionProfile | null>(null);
+  const [profilePicturePreviewVisible, setProfilePicturePreviewVisible] = useState(false);
+  const [profilePicturePreviewOrigin, setProfilePicturePreviewOrigin] = useState<DashboardLaunchOrigin>();
+  const profilePictureButtonRef = useRef<View | null>(null);
+  const profilePictureUri = resolveApiUrl(profile?.avatar_url);
   const [canViewProfilePosts, setCanViewProfilePosts] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>("posts");
   const [profileConnections, setProfileConnections] = useState<ConnectionUser[]>([]);
@@ -139,6 +149,7 @@ export default function RunnerProfileScreen() {
   const [runnerOptionsVisible, setRunnerOptionsVisible] = useState(false);
   const [runnerOptionsOrigin, setRunnerOptionsOrigin] = useState<DashboardLaunchOrigin | undefined>();
   const runnerOptionsButtonRef = useRef<View>(null);
+  const viewProfileButtonRef = useRef<View>(null);
   const runnerOptionsExitActionRef = useRef<(() => void) | null>(null);
   const [blockConfirmVisible, setBlockConfirmVisible] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -718,8 +729,9 @@ export default function RunnerProfileScreen() {
 
   const openRunnerOptions = useCallback(() => {
     if (!profile || isOwnProfile) return;
-    runnerOptionsButtonRef.current?.measureInWindow((x, y, width, height) => {
-      setRunnerOptionsOrigin({ x, y, width, height });
+    measureViewOrigin(runnerOptionsButtonRef.current, (origin) => {
+      if (!origin) return;
+      setRunnerOptionsOrigin(origin);
       setRunnerOptionsVisible(true);
     });
   }, [isOwnProfile, profile]);
@@ -748,7 +760,22 @@ export default function RunnerProfileScreen() {
       {profile ? (
         <View style={styles.profileHeader}>
           <View style={styles.profileSummaryRow}>
-            <Avatar name={profile.full_name || profile.username} imageUrl={profile.avatar_url || undefined} size={78} />
+            <TouchableOpacity
+              ref={profilePictureButtonRef}
+              accessibilityRole={profilePictureUri ? "button" : undefined}
+              accessibilityLabel={profilePictureUri ? "View profile picture" : undefined}
+              onPress={() => {
+                if (!profilePictureUri) return;
+                launchFromView(profilePictureButtonRef.current, (origin) => {
+                  setProfilePicturePreviewOrigin(origin);
+                  setProfilePicturePreviewVisible(true);
+                });
+              }}
+              disabled={!profilePictureUri}
+              activeOpacity={profilePictureUri ? 0.85 : 1}
+            >
+              <Avatar name={profile.full_name || profile.username} imageUrl={profile.avatar_url || undefined} size={78} />
+            </TouchableOpacity>
             <View style={styles.countRow}>
               <TouchableOpacity
                 accessibilityRole="button"
@@ -778,31 +805,36 @@ export default function RunnerProfileScreen() {
         </View>
       ) : null}
       {isSelfProfileTabView ? (
-        <View style={[styles.viewProfileButton, { backgroundColor: colors.primary }]}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="View Profile"
-            onPress={() => router.push("/(app)/profile/info")}
-          >
-            <Text style={[styles.viewProfileButtonText, { color: colors.primaryText }]}>View Profile</Text>
-          </TouchableOpacity>
-          <Feather name="arrow-up-right" size={16} color={colors.primaryText} />
-        </View>
+        <Pressable
+          ref={viewProfileButtonRef}
+          accessibilityRole="button"
+          accessibilityLabel="View Profile"
+          onPress={() => launchFromView(viewProfileButtonRef.current, (origin) => {
+            router.push({
+              pathname: "/(app)/profile-info",
+              params: getTabLaunchParams(origin),
+            });
+          })}
+          style={({ pressed }) => [
+            styles.viewProfileButton,
+            { backgroundColor: "#00E676" },
+            pressed && styles.viewProfileButtonPressed,
+          ]}
+        >
+          <Text style={[styles.viewProfileButtonText, { color: "#111111" }]}>View Profile</Text>
+          <Feather name="arrow-up-right" size={16} color="#111111" />
+        </Pressable>
       ) : null}
-      {profile ? (
-        <View style={[styles.profileTabs, { borderBottomColor: colors.border }]}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityState={{ selected: activeTab === "posts" }}
-            onPress={() => selectProfileTab("posts")}
-            style={styles.profileTab}
-          >
-            <Text style={[styles.profileTabText, { color: activeTab === "posts" ? colors.primary : colors.textSecondary }]}>
-              Posts
-            </Text>
-            {activeTab === "posts" ? <View style={[styles.profileTabIndicator, { backgroundColor: colors.primary }]} /> : null}
-          </TouchableOpacity>
-        </View>
+      {profile && activeTab !== "posts" ? (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Back to posts"
+          onPress={() => selectProfileTab("posts")}
+          style={styles.backToPostsButton}
+        >
+          <Feather name="arrow-left" size={17} color={colors.primary} />
+          <Text style={[styles.backToPostsText, { color: colors.primary }]}>Back to posts</Text>
+        </TouchableOpacity>
       ) : null}
       {error ? <Text style={[styles.errorText, { color: "#E5484D" }]}>{error}</Text> : null}
       {activeTab !== "posts" && profileConnectionsError ? (
@@ -897,7 +929,10 @@ export default function RunnerProfileScreen() {
             data={canShowContent ? posts : []}
             keyExtractor={(item) => String(item.id)}
             renderItem={renderPost}
-            contentContainerStyle={styles.pageContent}
+            contentContainerStyle={[
+              styles.pageContent,
+              isSelfProfileTabView && styles.pageContentWithBottomNav,
+            ]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadProfile(true)} tintColor={colors.primary} />}
             ListHeaderComponent={header}
             ListEmptyComponent={canShowContent && !loadingMore ? (
@@ -916,7 +951,10 @@ export default function RunnerProfileScreen() {
             data={profileConnections}
             keyExtractor={(item) => String(item.id)}
             renderItem={renderProfileConnection}
-            contentContainerStyle={styles.pageContent}
+            contentContainerStyle={[
+              styles.pageContent,
+              isSelfProfileTabView && styles.pageContentWithBottomNav,
+            ]}
             ListHeaderComponent={header}
             ListEmptyComponent={profileConnectionsLoading ? (
               <ActivityIndicator style={styles.moreSpinner} size="small" color={colors.primary} />
@@ -1289,6 +1327,39 @@ export default function RunnerProfileScreen() {
         </View>
         </KeyboardAvoidingView>
       </Modal>
+      <OriginZoomModal
+        visible={profilePicturePreviewVisible && Boolean(profilePictureUri)}
+        transparent
+        launchOrigin={profilePicturePreviewOrigin}
+        onRequestClose={() => setProfilePicturePreviewVisible(false)}
+        onExitComplete={() => setProfilePicturePreviewOrigin(undefined)}
+        statusBarTranslucent
+      >
+        <View style={styles.profilePicturePreviewBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setProfilePicturePreviewVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close profile picture preview"
+          />
+          {profilePictureUri ? (
+            <Image
+              source={{ uri: profilePictureUri }}
+              style={styles.profilePicturePreviewImage}
+              resizeMode="contain"
+              accessibilityLabel={`${profile?.full_name || profile?.username || "Runner"}'s profile picture`}
+            />
+          ) : null}
+          <TouchableOpacity
+            style={styles.profilePicturePreviewCloseButton}
+            onPress={() => setProfilePicturePreviewVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close profile picture preview"
+          >
+            <Feather name="x" size={24} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
+      </OriginZoomModal>
     </SafeAreaView>
   );
 }
@@ -1297,6 +1368,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   pageContent: { paddingBottom: 36 },
+  pageContentWithBottomNav: { paddingBottom: 120 },
   topBar: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   pageTitle: { flex: 1, fontSize: 18, fontWeight: "800", textAlign: "center" },
   iconButton: { width: 38, height: 38, alignItems: "center", justifyContent: "center" },
@@ -1311,10 +1383,8 @@ const styles = StyleSheet.create({
   countButton: { flex: 1, minWidth: 0, alignItems: "center", paddingVertical: 8, paddingHorizontal: 4 },
   countValue: { fontSize: 18, fontWeight: "700" },
   countLabel: { fontSize: 12, marginTop: 3 },
-  profileTabs: { minHeight: 48, flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth, marginTop: 12 },
-  profileTab: { width: 96, minHeight: 48, alignItems: "center", justifyContent: "center" },
-  profileTabText: { fontSize: 14, fontWeight: "700" },
-  profileTabIndicator: { position: "absolute", bottom: 0, left: 0, right: 0, height: 2 },
+  backToPostsButton: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 16, marginTop: 8 },
+  backToPostsText: { fontSize: 14, fontWeight: "700" },
   connectionRow: { minHeight: 66, flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14 },
   connectionProfileLink: { flex: 1, minWidth: 0, minHeight: 66, flexDirection: "row", alignItems: "center", gap: 12 },
   connectionActionButton: { minWidth: 78, height: 34, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 9 },
@@ -1323,8 +1393,12 @@ const styles = StyleSheet.create({
   connectionCopy: { flex: 1, minWidth: 0, gap: 3 },
   connectionName: { fontSize: 14, fontWeight: "700" },
   connectionUsername: { fontSize: 12 },
-  viewProfileButton: { alignSelf: "center", minHeight: 40, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 20, marginTop: 14 },
+  viewProfileButton: { alignSelf: "stretch", minHeight: 48, marginHorizontal: 16, marginTop: 14, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 10 },
+  viewProfileButtonPressed: { opacity: 0.9, transform: [{ scale: 0.99 }] },
   viewProfileButtonText: { fontSize: 14, fontWeight: "700" },
+  profilePicturePreviewBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.94)", alignItems: "center", justifyContent: "center" },
+  profilePicturePreviewImage: { width: "100%", height: "100%" },
+  profilePicturePreviewCloseButton: { position: "absolute", top: 54, right: 20, width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.16)" },
   errorText: { fontSize: 12, lineHeight: 17, marginVertical: 10 },
   lockedBox: { alignItems: "center", paddingHorizontal: 28, paddingVertical: 42 },
   emptyBox: { alignItems: "center", paddingVertical: 28 },

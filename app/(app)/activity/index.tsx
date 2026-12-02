@@ -26,7 +26,7 @@ import {
   type ViewToken
 } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import { useReducedMotion } from 'react-native-reanimated';
+import Reanimated, { Easing as ReanimatedEasing, interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import AppBlurView from '../../../components/common/AppBlurView';
@@ -66,6 +66,8 @@ const formatActivityType = (activityType: string) =>
 const activityDetailRequests = new Map<string, Promise<BackendActivity>>();
 const activityDetails = new Map<string, BackendActivity>();
 const ACTIVITY_SELECTION_LONG_PRESS_MS = 550;
+const ORIGIN_OPEN_EASING = ReanimatedEasing.bezier(0.22, 1, 0.36, 1);
+const ORIGIN_CLOSE_EASING = ReanimatedEasing.bezier(0.4, 0, 0.8, 0.2);
 const getActivityDetailCacheKey = (userId: string | null, activityId: BackendActivity['id']) =>
   `${userId ?? 'anonymous'}:${String(activityId)}`;
 const cacheActivityDetail = (key: string, detail: BackendActivity) => {
@@ -825,16 +827,32 @@ export default function ActivityScreen() {
     originScaleX: 0.02,
     originScaleY: 0.02,
   });
-  const [filterPopoverScaleX] = useState(() => new Animated.Value(0.02));
-  const [filterPopoverScaleY] = useState(() => new Animated.Value(0.02));
-  const [filterPopoverOpacity] = useState(() => new Animated.Value(0));
-  const filterPopoverAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const filterPopoverProgress = useSharedValue(0);
+  const filterPopoverOpacity = useSharedValue(0);
+  const filterPopoverOriginScaleX = useSharedValue(0.02);
+  const filterPopoverOriginScaleY = useSharedValue(0.02);
+  const filterPopoverAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(filterPopoverProgress.value, [0, 1], [10, 16]),
+    transform: [
+      { scaleX: interpolate(filterPopoverProgress.value, [0, 1], [filterPopoverOriginScaleX.value, 1]) },
+      { scaleY: interpolate(filterPopoverProgress.value, [0, 1], [filterPopoverOriginScaleY.value, 1]) },
+    ],
+  }));
+  const filterPopoverBackdropAnimatedStyle = useAnimatedStyle(() => ({ opacity: filterPopoverOpacity.value }));
   const filterPopoverClosingRef = useRef(false);
   const filterPopoverRequestIdRef = useRef(0);
-  const [activityOptionsScaleX] = useState(() => new Animated.Value(0.82));
-  const [activityOptionsScaleY] = useState(() => new Animated.Value(0.82));
-  const [activityOptionsOpacity] = useState(() => new Animated.Value(0));
-  const activityOptionsAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const activityOptionsProgress = useSharedValue(0);
+  const activityOptionsOpacity = useSharedValue(0);
+  const activityOptionsOriginScaleX = useSharedValue(0.02);
+  const activityOptionsOriginScaleY = useSharedValue(0.02);
+  const activityOptionsAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(activityOptionsProgress.value, [0, 1], [10, 14]),
+    transform: [
+      { scaleX: interpolate(activityOptionsProgress.value, [0, 1], [activityOptionsOriginScaleX.value, 1]) },
+      { scaleY: interpolate(activityOptionsProgress.value, [0, 1], [activityOptionsOriginScaleY.value, 1]) },
+    ],
+  }));
+  const activityOptionsBackdropAnimatedStyle = useAnimatedStyle(() => ({ opacity: activityOptionsOpacity.value }));
   const activityOptionsClosingRef = useRef(false);
   const typeFilterAnchorRef = useRef<View>(null);
   const dateFilterAnchorRef = useRef<View>(null);
@@ -915,11 +933,11 @@ export default function ActivityScreen() {
       const originScaleX = Math.min(1, anchorWidth / width);
       const originScaleY = Math.min(1, anchorHeight / maxHeight);
 
-      filterPopoverAnimationRef.current?.stop();
       filterPopoverClosingRef.current = false;
-      filterPopoverScaleX.setValue(reduceMotion ? 1 : originScaleX);
-      filterPopoverScaleY.setValue(reduceMotion ? 1 : originScaleY);
-      filterPopoverOpacity.setValue(reduceMotion ? 1 : 0);
+      filterPopoverProgress.value = 0;
+      filterPopoverOriginScaleX.value = reduceMotion ? 1 : originScaleX;
+      filterPopoverOriginScaleY.value = reduceMotion ? 1 : originScaleY;
+      filterPopoverOpacity.value = reduceMotion ? 1 : 0;
 
       setFilterPopoverPosition({
         left,
@@ -933,81 +951,38 @@ export default function ActivityScreen() {
       });
       setActiveFilterPopover(filter);
     });
-  }, [filterPopoverOpacity, filterPopoverScaleX, filterPopoverScaleY, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
+  }, [filterPopoverOpacity, filterPopoverOriginScaleX, filterPopoverOriginScaleY, filterPopoverProgress, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
 
   const animateFilterPopoverIn = useCallback(() => {
-    filterPopoverAnimationRef.current?.stop();
     filterPopoverClosingRef.current = false;
     if (reduceMotion) {
-      filterPopoverScaleX.setValue(1);
-      filterPopoverScaleY.setValue(1);
-      filterPopoverOpacity.setValue(1);
+      filterPopoverProgress.value = 1;
+      filterPopoverOpacity.value = 1;
       return;
     }
-    const animation = Animated.parallel([
-      Animated.timing(filterPopoverScaleX, {
-        toValue: 1,
-        duration: 250,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverScaleY, {
-        toValue: 1,
-        duration: 250,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverOpacity, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    filterPopoverAnimationRef.current = animation;
-    animation.start();
-  }, [filterPopoverOpacity, filterPopoverScaleX, filterPopoverScaleY, reduceMotion]);
+    filterPopoverProgress.value = withTiming(1, { duration: 380, easing: ORIGIN_OPEN_EASING });
+    filterPopoverOpacity.value = withTiming(1, { duration: 300, easing: ORIGIN_OPEN_EASING });
+  }, [filterPopoverOpacity, filterPopoverProgress, reduceMotion]);
 
   const closeFilterPopover = useCallback(() => {
     if (!activeFilterPopover || filterPopoverClosingRef.current) return;
     filterPopoverRequestIdRef.current += 1;
     filterPopoverClosingRef.current = true;
-    filterPopoverAnimationRef.current?.stop();
 
-    const finishClose = ({ finished }: { finished: boolean }) => {
-      if (!finished) return;
+    const finishClose = () => {
       filterPopoverClosingRef.current = false;
       setActiveFilterPopover(null);
     };
 
     if (reduceMotion) {
-      finishClose({ finished: true });
+      finishClose();
       return;
     }
-
-    const animation = Animated.parallel([
-      Animated.timing(filterPopoverScaleX, {
-        toValue: filterPopoverPosition.originScaleX,
-        duration: 210,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverScaleY, {
-        toValue: filterPopoverPosition.originScaleY,
-        duration: 210,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverOpacity, {
-        toValue: 0,
-        duration: 180,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    filterPopoverAnimationRef.current = animation;
-    animation.start(finishClose);
-  }, [activeFilterPopover, filterPopoverOpacity, filterPopoverPosition.originScaleX, filterPopoverPosition.originScaleY, filterPopoverScaleX, filterPopoverScaleY, reduceMotion]);
+    filterPopoverProgress.value = withTiming(0, { duration: 360, easing: ORIGIN_CLOSE_EASING }, (finished) => {
+      if (finished) runOnJS(finishClose)();
+    });
+    filterPopoverOpacity.value = withTiming(0, { duration: 280, easing: ORIGIN_CLOSE_EASING });
+  }, [activeFilterPopover, filterPopoverOpacity, filterPopoverProgress, reduceMotion]);
 
   const showSelectionToast = useCallback((message: string) => {
     if (selectionToastTimerRef.current) clearTimeout(selectionToastTimerRef.current);
@@ -1020,8 +995,6 @@ export default function ActivityScreen() {
 
   useEffect(() => () => {
     if (selectionToastTimerRef.current) clearTimeout(selectionToastTimerRef.current);
-    filterPopoverAnimationRef.current?.stop();
-    activityOptionsAnimationRef.current?.stop();
   }, []);
 
   const handleViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken[] }) => {
@@ -1369,10 +1342,7 @@ export default function ActivityScreen() {
     if (activityOptionsClosingRef.current) return;
 
     activityOptionsClosingRef.current = true;
-    activityOptionsAnimationRef.current?.stop();
-
-    const finishClose = ({ finished }: { finished: boolean }) => {
-      if (!finished) return;
+    const finishClose = () => {
       activityOptionsClosingRef.current = false;
       setActivityOptionsActivity(null);
       setActivityOptionsMessage(null);
@@ -1380,33 +1350,14 @@ export default function ActivityScreen() {
     };
 
     if (reduceMotion) {
-      finishClose({ finished: true });
+      finishClose();
       return;
     }
-
-    const animation = Animated.parallel([
-      Animated.timing(activityOptionsScaleX, {
-        toValue: activityOptionsPosition.originScaleX,
-        duration: 160,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsScaleY, {
-        toValue: activityOptionsPosition.originScaleY,
-        duration: 160,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsOpacity, {
-        toValue: 0,
-        duration: 140,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    activityOptionsAnimationRef.current = animation;
-    animation.start(finishClose);
-  }, [activityOptionsActivity, activityOptionsOpacity, activityOptionsPosition.originScaleX, activityOptionsPosition.originScaleY, activityOptionsScaleX, activityOptionsScaleY, reduceMotion]);
+    activityOptionsProgress.value = withTiming(0, { duration: 360, easing: ORIGIN_CLOSE_EASING }, (finished) => {
+      if (finished) runOnJS(finishClose)();
+    });
+    activityOptionsOpacity.value = withTiming(0, { duration: 280, easing: ORIGIN_CLOSE_EASING });
+  }, [activityOptionsActivity, activityOptionsOpacity, activityOptionsProgress, reduceMotion]);
 
   const openActivityRouteMenu = useCallback((activity: BackendActivity, anchor: ActivityMenuAnchor) => {
     const routeId = Number(activity.saved_route_id);
@@ -1430,11 +1381,11 @@ export default function ActivityScreen() {
     const originYPercent = ((anchorCenterY - top) / menuHeight) * 100;
     const originScaleX = Math.min(1, anchor.width / menuWidth);
     const originScaleY = Math.min(1, anchor.height / menuHeight);
-    activityOptionsAnimationRef.current?.stop();
     activityOptionsClosingRef.current = false;
-    activityOptionsScaleX.setValue(reduceMotion ? 1 : originScaleX);
-    activityOptionsScaleY.setValue(reduceMotion ? 1 : originScaleY);
-    activityOptionsOpacity.setValue(reduceMotion ? 1 : 0);
+    activityOptionsProgress.value = 0;
+    activityOptionsOriginScaleX.value = reduceMotion ? 1 : originScaleX;
+    activityOptionsOriginScaleY.value = reduceMotion ? 1 : originScaleY;
+    activityOptionsOpacity.value = reduceMotion ? 1 : 0;
     setActivityOptionsPosition({ left, top, width: menuWidth, originXPercent, originYPercent, originScaleX, originScaleY });
     setActivityOptionsMessage(
       hasMissingRouteId
@@ -1442,40 +1393,18 @@ export default function ActivityScreen() {
         : null,
     );
     setActivityOptionsActivity(activity);
-  }, [activityOptionsOpacity, activityOptionsScaleX, activityOptionsScaleY, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
+  }, [activityOptionsOpacity, activityOptionsOriginScaleX, activityOptionsOriginScaleY, activityOptionsProgress, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
 
   const animateActivityOptionsIn = useCallback(() => {
-    activityOptionsAnimationRef.current?.stop();
     activityOptionsClosingRef.current = false;
     if (reduceMotion) {
-      activityOptionsScaleX.setValue(1);
-      activityOptionsScaleY.setValue(1);
-      activityOptionsOpacity.setValue(1);
+      activityOptionsProgress.value = 1;
+      activityOptionsOpacity.value = 1;
       return;
     }
-    const animation = Animated.parallel([
-      Animated.timing(activityOptionsScaleX, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsScaleY, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsOpacity, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    activityOptionsAnimationRef.current = animation;
-    animation.start();
-  }, [activityOptionsOpacity, activityOptionsScaleX, activityOptionsScaleY, reduceMotion]);
+    activityOptionsProgress.value = withTiming(1, { duration: 380, easing: ORIGIN_OPEN_EASING });
+    activityOptionsOpacity.value = withTiming(1, { duration: 300, easing: ORIGIN_OPEN_EASING });
+  }, [activityOptionsOpacity, activityOptionsProgress, reduceMotion]);
 
   const openSaveRouteDialog = useCallback((activity: BackendActivity, validateRouteReady = false) => {
     launchFromView(saveRouteActionRef.current, (origin) => {
@@ -1896,25 +1825,24 @@ export default function ActivityScreen() {
       )}
 
       <Modal transparent visible={activeFilterPopover === 'type'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
-        <Animated.View style={[styles.filterPopoverBackdrop, { opacity: filterPopoverOpacity }]}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close activity type filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
-          <Animated.View style={{
+          <View style={{
             position: 'absolute',
             left: filterPopoverPosition.left,
             top: filterPopoverPosition.top,
             width: filterPopoverPosition.width,
             maxHeight: filterPopoverPosition.maxHeight,
           }}>
-            <Animated.View style={{
+            <Reanimated.View style={[{
               width: filterPopoverPosition.width,
               maxHeight: filterPopoverPosition.maxHeight,
-              transform: [{ scaleX: filterPopoverScaleX }, { scaleY: filterPopoverScaleY }],
               transformOrigin: [
                 `${filterPopoverPosition.originXPercent}%`,
                 `${filterPopoverPosition.originYPercent}%`,
                 0,
               ],
-            }}>
+            }, filterPopoverAnimatedStyle]}>
               <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
               <ScrollView style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]} contentContainerStyle={styles.filterPopoverScrollContent} showsVerticalScrollIndicator={false}>
                 {activityTypeOptions.map((option) => {
@@ -1936,31 +1864,30 @@ export default function ActivityScreen() {
                 })}
               </ScrollView>
               </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
       </Modal>
 
       <Modal transparent visible={activeFilterPopover === 'date'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
-        <Animated.View style={[styles.filterPopoverBackdrop, { opacity: filterPopoverOpacity }]}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close date filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
-          <Animated.View style={{
+          <View style={{
             position: 'absolute',
             left: filterPopoverPosition.left,
             top: filterPopoverPosition.top,
             width: filterPopoverPosition.width,
             maxHeight: filterPopoverPosition.maxHeight,
           }}>
-            <Animated.View style={{
+            <Reanimated.View style={[{
               width: filterPopoverPosition.width,
               maxHeight: filterPopoverPosition.maxHeight,
-              transform: [{ scaleX: filterPopoverScaleX }, { scaleY: filterPopoverScaleY }],
               transformOrigin: [
                 `${filterPopoverPosition.originXPercent}%`,
                 `${filterPopoverPosition.originYPercent}%`,
                 0,
               ],
-            }}>
+            }, filterPopoverAnimatedStyle]}>
               <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <ScrollView
                   style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]}
@@ -1988,31 +1915,30 @@ export default function ActivityScreen() {
                   })}
                 </ScrollView>
               </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
       </Modal>
 
       <Modal transparent visible={activeFilterPopover === 'distance'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
-        <Animated.View style={[styles.filterPopoverBackdrop, { opacity: filterPopoverOpacity }]}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close distance filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
-          <Animated.View style={{
+          <View style={{
             position: 'absolute',
             left: filterPopoverPosition.left,
             top: filterPopoverPosition.top,
             width: filterPopoverPosition.width,
             maxHeight: filterPopoverPosition.maxHeight,
           }}>
-            <Animated.View style={{
+            <Reanimated.View style={[{
               width: filterPopoverPosition.width,
               maxHeight: filterPopoverPosition.maxHeight,
-              transform: [{ scaleX: filterPopoverScaleX }, { scaleY: filterPopoverScaleY }],
               transformOrigin: [
                 `${filterPopoverPosition.originXPercent}%`,
                 `${filterPopoverPosition.originYPercent}%`,
                 0,
               ],
-            }}>
+            }, filterPopoverAnimatedStyle]}>
               <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
               <ScrollView style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]} contentContainerStyle={styles.filterPopoverScrollContent} showsVerticalScrollIndicator={false}>
                 {activityDistanceOptions.map((option) => {
@@ -2034,9 +1960,9 @@ export default function ActivityScreen() {
                 })}
               </ScrollView>
               </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
       </Modal>
 
       <ThemedCalendarPicker
@@ -2112,7 +2038,7 @@ export default function ActivityScreen() {
         onShow={animateActivityOptionsIn}
         onRequestClose={() => closeActivityOptions()}
       >
-        <Animated.View style={[styles.activityOptionsBackdrop, { opacity: activityOptionsOpacity }]}>
+        <Reanimated.View style={[styles.activityOptionsBackdrop, activityOptionsBackdropAnimatedStyle]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Close activity options"
@@ -2120,7 +2046,7 @@ export default function ActivityScreen() {
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
           />
           {optionsActivity && (
-            <Animated.View style={[
+            <Reanimated.View style={[
               styles.activityOptionsMenu,
               {
                 left: activityOptionsPosition.left,
@@ -2133,8 +2059,8 @@ export default function ActivityScreen() {
                   `${activityOptionsPosition.originYPercent}%`,
                   0,
                 ],
-                transform: [{ scaleX: activityOptionsScaleX }, { scaleY: activityOptionsScaleY }],
               },
+              activityOptionsAnimatedStyle,
             ]}>
               <TouchableOpacity
                 accessibilityRole="button"
@@ -2180,9 +2106,9 @@ export default function ActivityScreen() {
                   {activityOptionsMessage}
                 </Text>
               )}
-            </Animated.View>
+            </Reanimated.View>
           )}
-        </Animated.View>
+        </Reanimated.View>
       </Modal>
       <OriginZoomModal
         visible={deleteDialogVisible}

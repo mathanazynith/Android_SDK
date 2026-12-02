@@ -12,7 +12,7 @@ export interface TimeComponentValidation extends ValidationResult {
 }
 
 /**
- * Validate complete time format HH:MM:SS
+ * Validate time with one or two digits for each component, such as 1:2:3 or 01:02:03
  */
 export const validateTimeFormat = (time: string): ValidationResult => {
   if (!time || typeof time !== "string") {
@@ -21,11 +21,11 @@ export const validateTimeFormat = (time: string): ValidationResult => {
 
   const trimmed = time.trim();
   
-  const timeRegex = /^(\d{2}):(\d{2}):(\d{2})$/;
+  const timeRegex = /^(\d{1,2}):(\d{1,2}):(\d{1,2})$/;
   const match = trimmed.match(timeRegex);
 
   if (!match) {
-    return { valid: false, error: "Invalid format. Use HH:MM:SS (e.g., 01:30:45)" };
+    return { valid: false, error: "Invalid format. Use H:M:S or HH:MM:SS (e.g., 1:2:3 or 01:02:03)" };
   }
 
   const hours = parseInt(match[1], 10);
@@ -120,7 +120,7 @@ export const validateDistance = (distance: string): ValidationResult => {
 };
 
 /**
- * Convert time string HH:MM:SS to total seconds
+ * Convert a time string with one or two digits per component to total seconds
  */
 export const timeToSeconds = (time: string): number | null => {
   const validation = validateTimeFormat(time);

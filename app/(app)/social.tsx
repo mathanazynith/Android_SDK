@@ -2,10 +2,7 @@ import { Feather } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Animated,
   ActivityIndicator,
-  Alert,
-  Easing,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -22,10 +19,11 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useReducedMotion } from "react-native-reanimated";
+import Reanimated, { Easing, interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import ActivitySplitsModal from "../../components/ActivitySplitsModal";
 import { Avatar } from "../../components/Avatar";
 import { RunningLoader } from "../../components/common/RunningLoader";
+import { Alert } from "../../src/components/ThemedAlert";
 import OriginZoomModal from "../../components/navigation/OriginZoomModal";
 import {
   AnchoredMoreButton,
@@ -35,7 +33,7 @@ import {
   formatRelativeTime,
   sortSocialPosts,
 } from "../../components/social/FeedPostCard";
-import { launchFromView, type DashboardLaunchOrigin } from "../../components/navigation/dashboardLaunchTransition";
+import { launchFromView, releaseLaunchOrigin, resolveLaunchOrigin, type DashboardLaunchOrigin } from "../../components/navigation/dashboardLaunchTransition";
 import { useTheme } from "../../contexts/ThemeContext";
 import { getBackendErrorMessage } from "../../service/api";
 import { useAuth } from "../../service/auth";
@@ -70,12 +68,14 @@ const REPORT_REASONS: { value: ContentReportReason; label: string }[] = [
   { value: "OTHER", label: "Other" },
 ];
 
-const MODERATION_ACTION_OPEN_DURATION = 200;
-const MODERATION_ACTION_OPEN_OPACITY_DURATION = 180;
-const MODERATION_ACTION_CLOSE_DURATION = 160;
-const MODERATION_ACTION_CLOSE_OPACITY_DURATION = 140;
+const MODERATION_ACTION_OPEN_DURATION = 360;
+const MODERATION_ACTION_OPEN_OPACITY_DURATION = 280;
+const MODERATION_ACTION_CLOSE_DURATION = 340;
+const MODERATION_ACTION_CLOSE_OPACITY_DURATION = 260;
+const MODERATION_OPEN_EASING = Easing.bezier(0.22, 1, 0.36, 1);
+const MODERATION_CLOSE_EASING = Easing.bezier(0.4, 0, 0.8, 0.2);
 
-type FeedAnchor = { x: number; y: number; width: number; height: number };
+type FeedAnchor = { x: number; y: number; width: number; height: number; anchorId?: string };
 type ModerationTarget = {
   user: ConnectionUser;
   kind: "runner" | "workout" | "comment";
@@ -198,8 +198,8 @@ export default function SocialScreen() {
   const [moderationTarget, setModerationTarget] = useState<ModerationTarget | null>(null);
   const pendingMenuTransitionRef = useRef<PendingMenuTransition | null>(null);
   const moderationPopoverBoundsRef = useRef({ width: 0, height: 0 });
-  const moderationAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
   const moderationClosingRef = useRef(false);
+  const moderationOpenRef = useRef(false);
   const moderationRequestIdRef = useRef(0);
   const moderationEntryRequestIdRef = useRef(-1);
   const moderationModalShownRef = useRef(false);
@@ -209,15 +209,24 @@ export default function SocialScreen() {
     width: 256,
     maxHeight: 420,
   });
-  const [moderationScaleX] = useState(() => new Animated.Value(0.02));
-  const [moderationScaleY] = useState(() => new Animated.Value(0.02));
-  const [moderationOpacity] = useState(() => new Animated.Value(0));
-  const [moderationTransformOrigin, setModerationTransformOrigin] = useState({
-    xPercent: 50,
-    yPercent: 50,
-    scaleX: 0.02,
-    scaleY: 0.02,
-  });
+  const moderationProgress = useSharedValue(0);
+  const moderationBackdropProgress = useSharedValue(0);
+  const moderationOriginXPercent = useSharedValue(50);
+  const moderationOriginYPercent = useSharedValue(50);
+  const moderationOriginScaleX = useSharedValue(0.02);
+  const moderationOriginScaleY = useSharedValue(0.02);
+  const moderationAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(moderationProgress.value, [0, 1], [8, 14]),
+    transformOrigin: [`${moderationOriginXPercent.value}%`, `${moderationOriginYPercent.value}%`, 0],
+    transform: [
+      { scaleX: interpolate(moderationProgress.value, [0, 1], [moderationOriginScaleX.value, 1]) },
+      { scaleY: interpolate(moderationProgress.value, [0, 1], [moderationOriginScaleY.value, 1]) },
+    ],
+  }));
+  const moderationBackdropStyle = useAnimatedStyle(() => ({ opacity: moderationBackdropProgress.value }));
+  const markModerationOpen = useCallback(() => {
+    if (!moderationClosingRef.current) moderationOpenRef.current = true;
+  }, []);
   const postDetailsActionRef = useRef<View>(null);
   const editPostActionRef = useRef<View>(null);
   const reportPostActionRef = useRef<View>(null);
@@ -314,18 +323,20 @@ export default function SocialScreen() {
 
   const presentModeration = useCallback((target: ModerationTarget) => {
     moderationRequestIdRef.current += 1;
-    moderationAnimationRef.current?.stop();
     moderationClosingRef.current = false;
+    moderationOpenRef.current = false;
     moderationEntryRequestIdRef.current = -1;
     moderationModalShownRef.current = false;
     moderationPopoverBoundsRef.current = { width: 0, height: 0 };
     setModerationPopoverPosition(getModerationPopoverFrame(target, windowWidth, windowHeight, insets));
-    moderationScaleX.setValue(reduceMotion ? 1 : 0.02);
-    moderationScaleY.setValue(reduceMotion ? 1 : 0.02);
-    moderationOpacity.setValue(reduceMotion ? 1 : 0);
-    setModerationTransformOrigin({ xPercent: 50, yPercent: 50, scaleX: 0.02, scaleY: 0.02 });
+    moderationProgress.value = reduceMotion ? 1 : 0;
+    moderationBackdropProgress.value = reduceMotion ? 1 : 0;
+    moderationOriginXPercent.value = 50;
+    moderationOriginYPercent.value = 50;
+    moderationOriginScaleX.value = 0.02;
+    moderationOriginScaleY.value = 0.02;
     setModerationTarget(target);
-  }, [insets, moderationOpacity, moderationScaleX, moderationScaleY, reduceMotion, windowHeight, windowWidth]);
+  }, [insets, moderationBackdropProgress, moderationOriginScaleX, moderationOriginScaleY, moderationOriginXPercent, moderationOriginYPercent, moderationProgress, reduceMotion, windowHeight, windowWidth]);
 
   const animateModerationIn = useCallback(() => {
     if (!moderationTarget || !moderationModalShownRef.current) return;
@@ -345,39 +356,31 @@ export default function SocialScreen() {
     const originScaleX = Math.min(1, moderationTarget.anchor.width / width);
     const originScaleY = Math.min(1, moderationTarget.anchor.height / height);
 
-    setModerationTransformOrigin({ xPercent: originXPercent, yPercent: originYPercent, scaleX: originScaleX, scaleY: originScaleY });
-    moderationScaleX.setValue(reduceMotion ? 1 : originScaleX);
-    moderationScaleY.setValue(reduceMotion ? 1 : originScaleY);
-    moderationOpacity.setValue(reduceMotion ? 1 : 0);
-    if (reduceMotion) return;
+    moderationOriginXPercent.value = originXPercent;
+    moderationOriginYPercent.value = originYPercent;
+    moderationOriginScaleX.value = originScaleX;
+    moderationOriginScaleY.value = originScaleY;
+    moderationProgress.value = reduceMotion ? 1 : 0;
+    if (reduceMotion) {
+      moderationOpenRef.current = true;
+      return;
+    }
 
     requestAnimationFrame(() => {
       if (requestId !== moderationRequestIdRef.current || moderationClosingRef.current) return;
       const isActionsMenu = moderationTarget.step === "actions";
-      const animation = Animated.parallel([
-        Animated.timing(moderationScaleX, {
-          toValue: 1,
-          duration: isActionsMenu ? MODERATION_ACTION_OPEN_DURATION : 380,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(moderationScaleY, {
-          toValue: 1,
-          duration: isActionsMenu ? MODERATION_ACTION_OPEN_DURATION : 380,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(moderationOpacity, {
-          toValue: 1,
-          duration: isActionsMenu ? MODERATION_ACTION_OPEN_OPACITY_DURATION : 280,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]);
-      moderationAnimationRef.current = animation;
-      animation.start();
+      moderationProgress.value = withTiming(1, {
+        duration: isActionsMenu ? MODERATION_ACTION_OPEN_DURATION : 440,
+        easing: MODERATION_OPEN_EASING,
+      }, (finished) => {
+        if (finished) runOnJS(markModerationOpen)();
+      });
+      moderationBackdropProgress.value = withTiming(1, {
+        duration: isActionsMenu ? MODERATION_ACTION_OPEN_OPACITY_DURATION : 320,
+        easing: MODERATION_OPEN_EASING,
+      });
     });
-  }, [insets, moderationOpacity, moderationScaleX, moderationScaleY, moderationTarget, reduceMotion, windowHeight, windowWidth]);
+  }, [insets, markModerationOpen, moderationBackdropProgress, moderationOriginScaleX, moderationOriginScaleY, moderationOriginXPercent, moderationOriginYPercent, moderationProgress, moderationTarget, reduceMotion, windowHeight, windowWidth]);
 
   const closeModeration = useCallback((afterClose?: () => void) => {
     if (!moderationTarget) {
@@ -387,46 +390,65 @@ export default function SocialScreen() {
     if (moderationClosingRef.current) return;
 
     moderationClosingRef.current = true;
-    moderationRequestIdRef.current += 1;
-    moderationAnimationRef.current?.stop();
+    const requestId = ++moderationRequestIdRef.current;
+    const target = moderationTarget;
 
-    const finishClose = ({ finished }: { finished: boolean }) => {
-      if (!finished) return;
+    const finishClose = () => {
+      if (requestId !== moderationRequestIdRef.current) return;
       moderationClosingRef.current = false;
+      moderationOpenRef.current = false;
       moderationModalShownRef.current = false;
+      releaseLaunchOrigin({
+        x: target.anchor.x + target.anchor.width / 2,
+        y: target.anchor.y + target.anchor.height / 2,
+        width: target.anchor.width,
+        height: target.anchor.height,
+        anchorId: target.anchor.anchorId,
+      });
       setModerationTarget(null);
       if (afterClose) requestAnimationFrame(afterClose);
     };
 
-    if (reduceMotion) {
-      finishClose({ finished: true });
-      return;
-    }
+    const origin = {
+      x: target.anchor.x + target.anchor.width / 2,
+      y: target.anchor.y + target.anchor.height / 2,
+      width: target.anchor.width,
+      height: target.anchor.height,
+      anchorId: target.anchor.anchorId,
+    };
+    const closeOrigin = moderationOpenRef.current ? origin : { ...origin, anchorId: undefined };
+    moderationOpenRef.current = false;
+    resolveLaunchOrigin(closeOrigin, (resolvedOrigin) => {
+      if (requestId !== moderationRequestIdRef.current) return;
+      const anchorWidth = resolvedOrigin?.width ?? target.anchor.width;
+      const anchorHeight = resolvedOrigin?.height ?? target.anchor.height;
+      const anchorLeft = resolvedOrigin ? resolvedOrigin.x - anchorWidth / 2 : target.anchor.x;
+      const anchorTop = resolvedOrigin ? resolvedOrigin.y - anchorHeight / 2 : target.anchor.y;
+      const popoverHeight = moderationPopoverBoundsRef.current.height || getModerationPopoverHeight(target);
+      const frame = moderationPopoverPosition;
+      moderationOriginXPercent.value = ((anchorLeft + anchorWidth / 2 - frame.left) / frame.width) * 100;
+      moderationOriginYPercent.value = ((anchorTop + anchorHeight / 2 - frame.top) / popoverHeight) * 100;
+      moderationOriginScaleX.value = Math.min(1, anchorWidth / frame.width);
+      moderationOriginScaleY.value = Math.min(1, anchorHeight / popoverHeight);
 
-    const isActionsMenu = moderationTarget.step === "actions";
-    const animation = Animated.parallel([
-      Animated.timing(moderationScaleX, {
-        toValue: moderationTransformOrigin.scaleX,
-        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_DURATION : 380,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(moderationScaleY, {
-        toValue: moderationTransformOrigin.scaleY,
-        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_DURATION : 380,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(moderationOpacity, {
-        toValue: 0,
-        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_OPACITY_DURATION : 280,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    moderationAnimationRef.current = animation;
-    animation.start(finishClose);
-  }, [moderationOpacity, moderationScaleX, moderationScaleY, moderationTarget, moderationTransformOrigin.scaleX, moderationTransformOrigin.scaleY, reduceMotion]);
+      if (reduceMotion) {
+        finishClose();
+        return;
+      }
+
+      const isActionsMenu = target.step === "actions";
+      moderationProgress.value = withTiming(0, {
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_DURATION : 400,
+        easing: MODERATION_CLOSE_EASING,
+      }, (finished) => {
+        if (finished) runOnJS(finishClose)();
+      });
+      moderationBackdropProgress.value = withTiming(0, {
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_OPACITY_DURATION : 300,
+        easing: MODERATION_CLOSE_EASING,
+      });
+    });
+  }, [moderationBackdropProgress, moderationOriginScaleX, moderationOriginScaleY, moderationOriginXPercent, moderationOriginYPercent, moderationPopoverPosition, moderationProgress, moderationTarget, reduceMotion]);
   useEffect(() => {
     if (mentionQuery === null || mentionQuery.length === 0) {
       setMentionResults([]);
@@ -652,6 +674,7 @@ export default function SocialScreen() {
               y: origin.y - origin.height / 2,
               width: origin.width,
               height: origin.height,
+              anchorId: origin.anchorId,
             }
           : transition.target.anchor;
         presentModeration({
@@ -1589,8 +1612,8 @@ export default function SocialScreen() {
           behavior={Platform.OS === "ios" ? "padding" : "height"}
           keyboardVerticalOffset={0}
         >
-        <Animated.View
-          style={[styles.moderationOverlay, { opacity: moderationOpacity }]}
+        <Reanimated.View
+          style={[styles.moderationOverlay, moderationBackdropStyle]}
         >
           <Pressable
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
@@ -1598,7 +1621,7 @@ export default function SocialScreen() {
             accessibilityLabel="Close options"
           />
           {moderationTarget ? (
-            <Animated.View
+            <Reanimated.View
               onLayout={(event) => {
                 moderationPopoverBoundsRef.current = {
                   width: event.nativeEvent.layout.width,
@@ -1615,13 +1638,8 @@ export default function SocialScreen() {
                   maxHeight: moderationPopoverPosition.maxHeight,
                   backgroundColor: colors.surface,
                   borderColor: colors.border,
-                  transformOrigin: [
-                    `${moderationTransformOrigin.xPercent}%`,
-                    `${moderationTransformOrigin.yPercent}%`,
-                    0,
-                  ],
-                  transform: [{ scaleX: moderationScaleX }, { scaleY: moderationScaleY }],
                 },
+                moderationAnimatedStyle,
               ]}
             >
               <View style={styles.moderationHeading}>
@@ -1804,9 +1822,9 @@ export default function SocialScreen() {
                 </>
               )}
               </ScrollView>
-            </Animated.View>
+            </Reanimated.View>
           ) : null}
-        </Animated.View>
+        </Reanimated.View>
         </KeyboardAvoidingView>
       </Modal>
       <Modal
@@ -1832,7 +1850,7 @@ export default function SocialScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  connectionsFeedContent: { paddingHorizontal: 4, paddingBottom: 12, flexGrow: 1 },
+  connectionsFeedContent: { paddingHorizontal: 4, paddingBottom: 120, flexGrow: 1 },
   feedContent: { paddingHorizontal: 16, paddingBottom: 12, flexGrow: 1 },
   feedHeader: { minHeight: 66, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 },
   feedTitle: { fontSize: 28, lineHeight: 34, fontWeight: "800" },

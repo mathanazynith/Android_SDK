@@ -11,6 +11,7 @@ import {
 import { Avatar } from "../Avatar";
 import ActivityRouteMap from "../ActivityRouteMap";
 import { useTheme } from "../../contexts/ThemeContext";
+import { measureViewOrigin } from "../../components/navigation/dashboardLaunchTransition";
 import type { SocialPost } from "../../src/services/socialApi";
 
 export const sortSocialPosts = (posts: SocialPost[]) => [...posts].sort((first, second) => {
@@ -61,7 +62,7 @@ export function AnchoredMoreButton({
   color: string;
   size?: number;
   style?: StyleProp<ViewStyle>;
-  onPress: (anchor: { x: number; y: number; width: number; height: number }) => void;
+  onPress: (anchor: { x: number; y: number; width: number; height: number; anchorId?: string }) => void;
 }) {
   const buttonRef = useRef<View>(null);
   return (
@@ -69,9 +70,15 @@ export function AnchoredMoreButton({
       ref={buttonRef}
       accessibilityRole="button"
       accessibilityLabel={label}
-      onPress={() => buttonRef.current?.measureInWindow((x, y, width, height) => {
-        if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
-        onPress({ x, y, width, height });
+      onPress={() => measureViewOrigin(buttonRef.current, (origin) => {
+        if (!origin?.width || !origin.height) return;
+        onPress({
+          x: origin.x - origin.width / 2,
+          y: origin.y - origin.height / 2,
+          width: origin.width,
+          height: origin.height,
+          anchorId: origin.anchorId,
+        });
       })}
       style={style}
     >
@@ -96,9 +103,9 @@ export function FeedPostCard({
   isLiking: boolean;
   onLike: () => void;
   onComments: () => void;
-  onDetails: (anchor: { x: number; y: number; width: number; height: number }) => void;
+  onDetails: (anchor?: { x: number; y: number; width: number; height: number; anchorId?: string }) => void;
   onShare: () => void;
-  onMore: (anchor: { x: number; y: number; width: number; height: number }) => void;
+  onMore: (anchor: { x: number; y: number; width: number; height: number; anchorId?: string }) => void;
   onAuthorPress: () => void;
 }) {
   const name = post.author.full_name || post.author.username;
@@ -188,7 +195,19 @@ export function FeedPostCard({
         <TouchableOpacity
           ref={detailsButtonRef}
           accessibilityRole="button"
-          onPress={() => detailsButtonRef.current?.measureInWindow((x, y, width, height) => onDetails({ x: x + width / 2, y: y + height / 2, width, height }))}
+          onPress={() => measureViewOrigin(detailsButtonRef.current, (origin) => {
+            if (origin?.width && origin.height) {
+              onDetails({
+                x: origin.x,
+                y: origin.y,
+                width: origin.width,
+                height: origin.height,
+                anchorId: origin.anchorId,
+              });
+            } else {
+              onDetails();
+            }
+          })}
           style={styles.actionLink}
         >
           <Text style={[styles.actionLinkText, { color: colors.primary }]}>Details</Text>

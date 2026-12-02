@@ -1,9 +1,9 @@
 import { Alert } from '@/components/ThemedAlert';
 import { Feather } from '@expo/vector-icons';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Easing, Modal, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
-import { useReducedMotion } from 'react-native-reanimated';
+import { ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import Reanimated, { Easing, interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,6 +12,7 @@ import ActivitySplitsModal from '../../../components/ActivitySplitsModal';
 import { RunningLoader } from '../../../components/common/RunningLoader';
 import { WorkoutFlyover3DModal } from '../../../components/flyover/WorkoutFlyover3DModal';
 import MotionEntrance from '../../../components/MotionEntrance';
+import { useTabZoomTransitionClose } from '../../../components/navigation/TabZoomTransition';
 import {
   getActivityLaunchParams,
   launchFromView,
@@ -24,7 +25,6 @@ import { getBackendErrorMessage } from '../../../service/api';
 import { useAuth } from '../../../service/auth';
 import { activityAPI, BackendActivity, normalizeActivitySplits, runRouteAPI } from '../../../src/services/activityApi';
 import { shareActivityAsGpx } from '../../../src/services/gpxFileExport';
-import { socialAPI, type SocialPostVisibility } from '../../../src/services/socialApi';
 import { ActivityExtraSplits, ActivityLapRecord, ActivitySegmentSplits } from '../../../src/types/activity';
 import {
   formatActivityDistanceFromMeters,
@@ -42,6 +42,9 @@ const formatRecordedDate = (value: string) => {
     ? '--'
     : `${date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} at ${date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 };
+
+const ORIGIN_OPEN_EASING = Easing.bezier(0.22, 1, 0.36, 1);
+const ORIGIN_CLOSE_EASING = Easing.bezier(0.4, 0, 0.8, 0.2);
 
 const formatActivityDate = (value: string) => {
   const date = new Date(value);
@@ -90,6 +93,7 @@ function DetailMetric({
 export default function ActivityDetailScreen() {
   const { colors, isDark } = useTheme();
   const { user } = useAuth();
+  const closeTransition = useTabZoomTransitionClose();
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
@@ -105,7 +109,6 @@ export default function ActivityDetailScreen() {
   const cropButtonRef = useRef<View>(null);
   const splitsButtonRef = useRef<View>(null);
   const shareCardButtonRef = useRef<View>(null);
-  const postWorkoutButtonRef = useRef<View>(null);
   const [activity, setActivity] = useState<BackendActivity | null>(null);
   const [savedRouteId, setSavedRouteId] = useState<number | null>(null);
   const [savedRouteIsPublic, setSavedRouteIsPublic] = useState<boolean | null>(null);
@@ -123,19 +126,22 @@ export default function ActivityDetailScreen() {
     originScaleX: 0.02,
     originScaleY: 0.02,
   });
-  const [shareOptionsScaleX] = useState(() => new Animated.Value(0.82));
-  const [shareOptionsScaleY] = useState(() => new Animated.Value(0.82));
-  const [shareOptionsOpacity] = useState(() => new Animated.Value(0));
-  const shareOptionsAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const shareOptionsProgress = useSharedValue(0);
+  const shareOptionsOpacity = useSharedValue(0);
+  const shareOptionsOriginScaleX = useSharedValue(0.02);
+  const shareOptionsOriginScaleY = useSharedValue(0.02);
   const shareOptionsClosingRef = useRef(false);
+  const shareOptionsMenuAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(shareOptionsProgress.value, [0, 1], [10, 14]),
+    overflow: 'hidden',
+    transform: [
+      { scaleX: interpolate(shareOptionsProgress.value, [0, 1], [shareOptionsOriginScaleX.value, 1]) },
+      { scaleY: interpolate(shareOptionsProgress.value, [0, 1], [shareOptionsOriginScaleY.value, 1]) },
+    ],
+  }));
+  const shareOptionsBackdropAnimatedStyle = useAnimatedStyle(() => ({ opacity: shareOptionsOpacity.value }));
   const [shareCardVisible, setShareCardVisible] = useState(false);
   const [shareCardLaunchOrigin, setShareCardLaunchOrigin] = useState<DashboardLaunchOrigin>();
-  const [postWorkoutVisible, setPostWorkoutVisible] = useState(false);
-  const [postWorkoutLaunchOrigin, setPostWorkoutLaunchOrigin] = useState<DashboardLaunchOrigin>();
-  const [postWorkoutBusy, setPostWorkoutBusy] = useState(false);
-  const [postWorkoutError, setPostWorkoutError] = useState<string | null>(null);
-  const [postWorkoutComplete, setPostWorkoutComplete] = useState(false);
-  const [postVisibilityDraft, setPostVisibilityDraft] = useState<SocialPostVisibility | null>(null);
   const [flyoverVisible, setFlyoverVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [splitsVisible, setSplitsVisible] = useState(false);
@@ -149,10 +155,6 @@ export default function ActivityDetailScreen() {
   const cropStartIndex = cropStart === undefined ? undefined : Number(cropStart);
   const cropEndIndex = cropEnd === undefined ? undefined : Number(cropEnd);
   const extraDistanceMeters = getActivityExtraDistanceMeters(activity);
-
-  useEffect(() => () => {
-    shareOptionsAnimationRef.current?.stop();
-  }, []);
 
   const loadActivity = useCallback(async () => {
     if (!id) {
@@ -222,43 +224,23 @@ export default function ActivityDetailScreen() {
     if (shareOptionsClosingRef.current) return;
 
     shareOptionsClosingRef.current = true;
-    shareOptionsAnimationRef.current?.stop();
 
-    const finishClose = ({ finished }: { finished: boolean }) => {
-      if (!finished) return;
+    const finishClose = () => {
       shareOptionsClosingRef.current = false;
       setShareOptionsVisible(false);
       afterClose?.();
     };
 
     if (reduceMotion) {
-      finishClose({ finished: true });
+      finishClose();
       return;
     }
 
-    const animation = Animated.parallel([
-      Animated.timing(shareOptionsScaleX, {
-        toValue: shareOptionsPosition.originScaleX,
-        duration: 160,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(shareOptionsScaleY, {
-        toValue: shareOptionsPosition.originScaleY,
-        duration: 160,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(shareOptionsOpacity, {
-        toValue: 0,
-        duration: 140,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    shareOptionsAnimationRef.current = animation;
-    animation.start(finishClose);
-  }, [reduceMotion, shareOptionsOpacity, shareOptionsPosition.originScaleX, shareOptionsPosition.originScaleY, shareOptionsScaleX, shareOptionsScaleY, shareOptionsVisible]);
+    shareOptionsOpacity.value = withTiming(0, { duration: 280, easing: ORIGIN_CLOSE_EASING });
+    shareOptionsProgress.value = withTiming(0, { duration: 360, easing: ORIGIN_CLOSE_EASING }, (finished) => {
+      if (finished) runOnJS(finishClose)();
+    });
+  }, [reduceMotion, shareOptionsOpacity, shareOptionsProgress, shareOptionsVisible]);
 
   const shareWorkoutImage = useCallback(() => {
     closeShareOptions(() => launchFromView(shareCardButtonRef.current, (origin) => {
@@ -296,86 +278,26 @@ export default function ActivityDetailScreen() {
       const originScaleX = Math.min(1, width / menuWidth);
       const originScaleY = Math.min(1, height / menuHeight);
 
-      shareOptionsAnimationRef.current?.stop();
       shareOptionsClosingRef.current = false;
-      shareOptionsScaleX.setValue(reduceMotion ? 1 : originScaleX);
-      shareOptionsScaleY.setValue(reduceMotion ? 1 : originScaleY);
-      shareOptionsOpacity.setValue(reduceMotion ? 1 : 0);
+      shareOptionsOriginScaleX.value = originScaleX;
+      shareOptionsOriginScaleY.value = originScaleY;
+      shareOptionsProgress.value = reduceMotion ? 1 : 0;
+      shareOptionsOpacity.value = reduceMotion ? 1 : 0;
       setShareOptionsPosition({ left, top, width: menuWidth, originXPercent, originYPercent, originScaleX, originScaleY });
       setShareOptionsVisible(true);
     });
-  }, [insets.bottom, insets.left, insets.right, insets.top, reduceMotion, shareOptionsOpacity, shareOptionsScaleX, shareOptionsScaleY, shareOptionsVisible, closeShareOptions, windowHeight, windowWidth]);
+  }, [insets.bottom, insets.left, insets.right, insets.top, reduceMotion, shareOptionsOpacity, shareOptionsOriginScaleX, shareOptionsOriginScaleY, shareOptionsProgress, shareOptionsVisible, closeShareOptions, windowHeight, windowWidth]);
 
   const animateShareOptionsIn = useCallback(() => {
-    shareOptionsAnimationRef.current?.stop();
     shareOptionsClosingRef.current = false;
     if (reduceMotion) {
-      shareOptionsScaleX.setValue(1);
-      shareOptionsScaleY.setValue(1);
-      shareOptionsOpacity.setValue(1);
+      shareOptionsProgress.value = 1;
+      shareOptionsOpacity.value = 1;
       return;
     }
-    const animation = Animated.parallel([
-      Animated.timing(shareOptionsScaleX, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(shareOptionsScaleY, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(shareOptionsOpacity, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    shareOptionsAnimationRef.current = animation;
-    animation.start();
-  }, [reduceMotion, shareOptionsOpacity, shareOptionsScaleX, shareOptionsScaleY]);
-
-  const openPostWorkout = () => {
-    setPostWorkoutError(null);
-    setPostWorkoutComplete(false);
-    const existingPostId = Number(activity?.post_id);
-    setPostVisibilityDraft(Number.isInteger(existingPostId) && existingPostId > 0
-      ? activity?.share_audience === 'ALL' ? 'PUBLIC'
-        : activity?.share_audience === 'FOLLOWERS' ? 'FOLLOWERS'
-        : 'ONLY_ME'
-      : null);
-    launchFromView(postWorkoutButtonRef.current, (origin) => {
-      setPostWorkoutLaunchOrigin(origin);
-      setPostWorkoutVisible(true);
-    });
-  };
-
-  const postSavedWorkout = async (visibility: SocialPostVisibility) => {
-    if (!activity || postWorkoutBusy) return;
-    setPostVisibilityDraft(visibility);
-    setPostWorkoutBusy(true);
-    setPostWorkoutError(null);
-    try {
-      const existingPostId = Number(activity.post_id);
-      const response = Number.isInteger(existingPostId) && existingPostId > 0
-        ? await socialAPI.updateWorkoutPost(existingPostId, { visibility })
-        : await socialAPI.createWorkoutPost({ activity_id: Number(activity.id), visibility });
-      setActivity((current) => current ? {
-        ...current,
-        post_id: response.data.data.id,
-        share_audience: visibility === 'PUBLIC' ? 'ALL' : visibility === 'FOLLOWERS' ? 'FOLLOWERS' : 'NONE',
-      } : current);
-      setPostWorkoutComplete(true);
-    } catch (requestError) {
-      setPostWorkoutError(getBackendErrorMessage(requestError, 'Could not post this workout.'));
-    } finally {
-      setPostWorkoutBusy(false);
-    }
-  };
+    shareOptionsProgress.value = withTiming(1, { duration: 380, easing: ORIGIN_OPEN_EASING });
+    shareOptionsOpacity.value = withTiming(1, { duration: 300, easing: ORIGIN_OPEN_EASING });
+  }, [reduceMotion, shareOptionsOpacity, shareOptionsProgress]);
 
   useEffect(() => {
     // The request applies its state updates asynchronously after the screen mounts.
@@ -415,13 +337,22 @@ export default function ActivityDetailScreen() {
     ]);
   };
 
-  const handleBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-    router.replace('/(app)/activity');
-  };
+  const handleBack = useCallback(() => {
+    const navigateBack = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace('/(app)/activity');
+    };
+    if (closeTransition) closeTransition(navigateBack);
+    else navigateBack();
+  }, [closeTransition]);
+
+  useFocusEffect(useCallback(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [handleBack]));
 
   const confirmDelete = () => {
     if (!activity) return;
@@ -637,23 +568,6 @@ export default function ActivityDetailScreen() {
               </Text>
             </View>
 
-            {!activity.post_id ? (
-              <TouchableOpacity
-                ref={postWorkoutButtonRef}
-                accessibilityRole="button"
-                accessibilityLabel="Post saved workout to Connections"
-                onPress={openPostWorkout}
-                style={[styles.postWorkoutButton, { backgroundColor: colors.primary }]}
-              >
-                <Feather name="send" size={17} color={colors.primaryText} />
-                <View style={styles.postWorkoutButtonCopy}>
-                  <Text style={[styles.postWorkoutButtonTitle, { color: colors.primaryText }]}>Post to Connections</Text>
-                  <Text style={[styles.postWorkoutButtonSubtitle, { color: colors.primaryText }]}>Post this saved workout to My Posts or Connections</Text>
-                </View>
-                <Feather name="chevron-right" size={18} color={colors.primaryText} />
-              </TouchableOpacity>
-            ) : null}
-
             <View style={[styles.summaryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <DetailMetric label="Distance" value={formatActivityDistanceFromMeters(activity.distance, distanceUnit)} />
               <DetailMetric label="Moving time" value={formatDuration(activity.moving_time || activity.elapsed_time)} />
@@ -690,14 +604,14 @@ export default function ActivityDetailScreen() {
         onShow={animateShareOptionsIn}
         onRequestClose={() => closeShareOptions()}
       >
-        <Animated.View style={[styles.shareOptionsBackdrop, { opacity: shareOptionsOpacity }]}>
+        <Reanimated.View style={[styles.shareOptionsBackdrop, shareOptionsBackdropAnimatedStyle]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Close share options"
             onPress={() => closeShareOptions()}
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
           />
-          <Animated.View
+          <Reanimated.View
             style={[
               styles.shareOptionsMenu,
               {
@@ -711,8 +625,8 @@ export default function ActivityDetailScreen() {
                   `${shareOptionsPosition.originYPercent}%`,
                   0,
                 ],
-                transform: [{ scaleX: shareOptionsScaleX }, { scaleY: shareOptionsScaleY }],
               },
+              shareOptionsMenuAnimatedStyle,
             ]}
           >
             <TouchableOpacity
@@ -737,79 +651,9 @@ export default function ActivityDetailScreen() {
                 : <Feather name="upload" size={17} color={colors.textSecondary} />}
               <Text style={[styles.shareOptionsMenuText, { color: colors.text }]}>Share GPX</Text>
             </TouchableOpacity>
-          </Animated.View>
-        </Animated.View>
+          </Reanimated.View>
+        </Reanimated.View>
       </Modal>
-      <OriginZoomModal
-        visible={postWorkoutVisible}
-        transparent
-        launchOrigin={postWorkoutLaunchOrigin}
-        onExitComplete={() => setPostWorkoutLaunchOrigin(undefined)}
-        onRequestClose={() => !postWorkoutBusy && setPostWorkoutVisible(false)}
-      >
-        <View style={styles.postAudienceBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} disabled={postWorkoutBusy} onPress={() => setPostWorkoutVisible(false)} />
-          <View style={[styles.postAudienceDialog, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <View style={styles.postAudienceHeader}>
-              <View style={[styles.postAudienceIcon, { backgroundColor: colors.background }]}>
-                <Feather name={postWorkoutComplete ? 'check' : 'send'} size={19} color={colors.primary} />
-              </View>
-              <View style={styles.postAudienceHeaderCopy}>
-                <Text style={[styles.postAudienceTitle, { color: colors.text }]}>
-                  {postWorkoutComplete ? 'Workout posted' : 'Post saved workout'}
-                </Text>
-                <Text style={[styles.postAudienceSubtitle, { color: colors.textSecondary }]}>
-                  {postWorkoutComplete
-                    ? `${postVisibilityDraft === 'ONLY_ME' ? 'Only you' : postVisibilityDraft === 'FOLLOWERS' ? 'Your followers' : 'Everyone'} can see this workout.`
-                    : 'Choose who can see this workout post.'}
-                </Text>
-              </View>
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel="Close post options"
-                disabled={postWorkoutBusy}
-                onPress={() => setPostWorkoutVisible(false)}
-                style={styles.postAudienceClose}
-              >
-                <Feather name="x" size={19} color={colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-            {!postWorkoutComplete ? ([
-              { value: 'ONLY_ME' as const, label: 'Only me', description: 'Keep the post on My Posts, out of the Connections feed.', icon: 'lock' as const },
-              { value: 'FOLLOWERS' as const, label: 'Followers', description: 'Visible to people who follow you.', icon: 'users' as const },
-              { value: 'PUBLIC' as const, label: 'Everyone', description: 'Visible to everyone in Connections.', icon: 'globe' as const },
-            ].map((option) => {
-              const selected = postVisibilityDraft === option.value;
-              return (
-                <TouchableOpacity
-                  key={option.value}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected, disabled: postWorkoutBusy }}
-                  disabled={postWorkoutBusy}
-                  onPress={() => void postSavedWorkout(option.value)}
-                  style={[styles.postAudienceOption, { borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? (isDark ? 'rgba(16,185,129,0.12)' : '#E8F7EE') : colors.background, opacity: postWorkoutBusy && !selected ? 0.55 : 1 }]}
-                >
-                  <View style={[styles.postAudienceOptionIcon, { backgroundColor: isDark ? colors.surfaceRaised : '#E8F7EE' }]}>
-                    <Feather name={option.icon} size={16} color={colors.primary} />
-                  </View>
-                  <View style={styles.postAudienceOptionCopy}>
-                    <Text style={[styles.postAudienceOptionTitle, { color: colors.text }]}>{option.label}</Text>
-                    <Text style={[styles.postAudienceOptionDescription, { color: colors.textSecondary }]}>{option.description}</Text>
-                  </View>
-                  {postWorkoutBusy && selected
-                    ? <ActivityIndicator size="small" color={colors.primary} />
-                    : <Feather name={selected ? 'check-circle' : 'circle'} size={18} color={selected ? colors.primary : colors.textTertiary} />}
-                </TouchableOpacity>
-              );
-            })) : (
-              <TouchableOpacity onPress={() => setPostWorkoutVisible(false)} style={[styles.postAudienceDone, { backgroundColor: colors.primary }]}>
-                <Text style={[styles.postAudienceDoneText, { color: colors.primaryText }]}>Done</Text>
-              </TouchableOpacity>
-            )}
-            {postWorkoutError ? <Text style={styles.postAudienceError}>{postWorkoutError}</Text> : null}
-          </View>
-        </View>
-      </OriginZoomModal>
       <ActivitySplitsModal
         visible={splitsVisible}
         loading={splitsLoading}
@@ -903,10 +747,6 @@ const styles = StyleSheet.create({
   workoutTypeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 24 },
   workoutType: { fontSize: 20, fontWeight: '700' },
   workoutStatus: { fontSize: 14, fontWeight: '700' },
-  postWorkoutButton: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 15, marginTop: 16, paddingHorizontal: 14 },
-  postWorkoutButtonCopy: { flex: 1, minWidth: 0, gap: 2 },
-  postWorkoutButtonTitle: { fontSize: 13, fontWeight: '800' },
-  postWorkoutButtonSubtitle: { fontSize: 10, opacity: 0.86 },
   summaryCard: { borderRadius: 22, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', padding: 8, marginTop: 26 },
   sectionTitle: { fontSize: 21, fontWeight: '700', marginTop: 26, marginBottom: 12 },
   metricsCard: { borderRadius: 22, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', padding: 8 },
@@ -921,20 +761,4 @@ const styles = StyleSheet.create({
   stateText: { fontSize: 16, textAlign: 'center', marginTop: 13 },
   retryButton: { borderRadius: 14, paddingHorizontal: 20, paddingVertical: 12, marginTop: 18 },
   retryText: { fontSize: 16, fontWeight: '700' },
-  postAudienceBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 },
-  postAudienceDialog: { width: '100%', maxWidth: 400, alignSelf: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 22, padding: 16, gap: 9 },
-  postAudienceHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 5 },
-  postAudienceIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  postAudienceHeaderCopy: { flex: 1, minWidth: 0, gap: 3 },
-  postAudienceTitle: { fontSize: 16, fontWeight: '800' },
-  postAudienceSubtitle: { fontSize: 11, lineHeight: 15 },
-  postAudienceClose: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  postAudienceOption: { minHeight: 62, borderWidth: StyleSheet.hairlineWidth, borderRadius: 13, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  postAudienceOptionIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  postAudienceOptionCopy: { flex: 1, minWidth: 0, gap: 2 },
-  postAudienceOptionTitle: { fontSize: 13, lineHeight: 17, fontWeight: '700' },
-  postAudienceOptionDescription: { fontSize: 10, lineHeight: 14 },
-  postAudienceError: { fontSize: 11, lineHeight: 16, marginTop: 2, color: '#D9424A' },
-  postAudienceDone: { minHeight: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  postAudienceDoneText: { fontSize: 13, fontWeight: '700' },
 });
