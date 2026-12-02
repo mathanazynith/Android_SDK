@@ -685,7 +685,12 @@ export default function MapScreen() {
     [location]
   );
 
-  const moveMapToLocation = useCallback((latitude: number, longitude: number, force = false) => {
+  const moveMapToLocation = useCallback((
+    latitude: number,
+    longitude: number,
+    force = false,
+    duration = 600,
+  ) => {
     if (!mapRef.current || !isMapReady) return;
 
     const now = Date.now();
@@ -697,7 +702,7 @@ export default function MapScreen() {
         center: { latitude, longitude },
         zoom: 20,
       },
-      { duration: 600 }
+      { duration }
     );
   }, [isMapReady]);
 
@@ -876,7 +881,7 @@ export default function MapScreen() {
       });
 
       setAccuracy(currentLocation.accuracy ?? null);
-      moveMapToLocation(currentLocation.latitude, currentLocation.longitude);
+      moveMapToLocation(currentLocation.latitude, currentLocation.longitude, true, 0);
       addLog('?? Precise location access granted');
       addLog(`?? Accuracy: ${(currentLocation.accuracy ?? 0).toFixed(1)}m`);
       return true;

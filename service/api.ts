@@ -352,8 +352,25 @@ export const assessmentAPI = {
   // submitAnswers: (assessmentId: number, answers: any[]) =>
   //   api.post(`/assessments/${assessmentId}/answers/`, { answers }),
 
-  submitAnswers: async (assessmentId: number, answers: any[]) => {
-      const payload = { answers };
+  submitAnswers: async (
+    assessmentId: number,
+    answers: any[],
+    goalSelection?: { option: "AGGRESSIVE" | "SYSTEM_PREDICTED"; time: string }
+  ) => {
+      const payload = {
+        answers,
+        ...(goalSelection ? {
+          goal_option: goalSelection.option,
+          goal_option_goal_time: (() => {
+            const [hoursRaw, minutesRaw, secondsRaw] = goalSelection.time.split(":");
+            const hours = Number(hoursRaw);
+            const minutes = Number(minutesRaw);
+            const seconds = Number(secondsRaw);
+            const totalMinutes = hours * 60 + minutes;
+            return `${hours > 0 ? `${hours}:` : ""}${hours > 0 ? String(minutes).padStart(2, "0") : totalMinutes}:${String(seconds).padStart(2, "0")}`;
+          })(),
+        } : {}),
+      };
 
 
       try {

@@ -147,7 +147,19 @@ export default function SocialScreen() {
   const { user } = useAuth();
   const distanceUnit = user?.profile?.distance_unit;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const { findRunners, returnToPrivacy } = useLocalSearchParams<{ findRunners?: string; returnToPrivacy?: string }>();
+  const {
+    findRunners,
+    returnToPrivacy,
+    notificationPostId,
+    notificationCommentId,
+    notificationTarget,
+  } = useLocalSearchParams<{
+    findRunners?: string;
+    returnToPrivacy?: string;
+    notificationPostId?: string;
+    notificationCommentId?: string;
+    notificationTarget?: string;
+  }>();
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [myPosts, setMyPosts] = useState<SocialPost[]>([]);
   const [myPostsVisible, setMyPostsVisible] = useState(false);
@@ -173,6 +185,9 @@ export default function SocialScreen() {
   const [workoutBreakdownLaunchOrigin, setWorkoutBreakdownLaunchOrigin] = useState<DashboardLaunchOrigin>();
   const workoutBreakdownButtonRef = useRef<View>(null);
   const detailsRequestId = useRef(0);
+  const notificationOpenRequestRef = useRef<string | null>(null);
+  const notificationPostRef = useRef<SocialPost | null>(null);
+  const feedListRef = useRef<FlatList<SocialPost>>(null);
   const [comments, setComments] = useState<SocialComment[]>([]);
   const [reportedCommentIds, setReportedCommentIds] = useState<Set<number>>(() => new Set());
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -713,11 +728,22 @@ export default function SocialScreen() {
     setLoadError(null);
     try {
       const response = await socialAPI.getFeed();
-      setPosts(sortSocialPosts(extractApiResults<SocialPost>(response.data).filter((post) => (
+      const feedPosts = sortSocialPosts(extractApiResults<SocialPost>(response.data).filter((post) => (
         !blockedIds.has(post.author.id)
         && post.visibility !== "ONLY_ME"
         && post.visibility !== "NONE"
-      ))));
+      )));
+      const notificationPost = notificationPostRef.current;
+      if (notificationPost) {
+        const refreshedNotificationPost = feedPosts.find((post) => post.id === notificationPost.id) ?? notificationPost;
+        notificationPostRef.current = refreshedNotificationPost;
+        setPosts([
+          refreshedNotificationPost,
+          ...feedPosts.filter((post) => post.id !== refreshedNotificationPost.id),
+        ]);
+      } else {
+        setPosts(feedPosts);
+      }
     } catch (error) {
       const message = getBackendErrorMessage(error, "Unable to load the Connections feed.");
       setLoadError(message);
@@ -793,6 +819,16 @@ export default function SocialScreen() {
     useCallback(() => {
       void loadFeed();
     }, [loadFeed]),
+  );
+
+  useFocusEffect(
+    useCallback(() => () => {
+      const notificationPostId = notificationPostRef.current?.id;
+      notificationPostRef.current = null;
+      if (notificationPostId !== undefined) {
+        setPosts((current) => current.filter((post) => post.id !== notificationPostId));
+      }
+    }, []),
   );
 
   useEffect(() => {
@@ -884,6 +920,57 @@ export default function SocialScreen() {
       setCommentsLoading(false);
     }
   }, [blockedIds]);
+
+  useEffect(() => {
+    if (!notificationPostId) {
+      notificationOpenRequestRef.current = null;
+      return;
+    }
+
+    const postId = Number(notificationPostId);
+    if (!Number.isSafeInteger(postId) || postId <= 0) return;
+
+    const requestKey = `${postId}:${notificationTarget ?? 'post'}:${notificationCommentId ?? ''}`;
+    if (notificationOpenRequestRef.current === requestKey) return;
+    notificationOpenRequestRef.current = requestKey;
+
+    let active = true;
+    void socialAPI.getPost(postId).then((response) => {
+      if (!active) return;
+      const post = response.data.data;
+      notificationPostRef.current = post;
+      setPosts((current) => [
+        post,
+        ...current.filter((currentPost) => currentPost.id !== post.id),
+      ]);
+      setMyPostsVisible(false);
+      requestAnimationFrame(() => feedListRef.current?.scrollToOffset({ offset: 0, animated: false }));
+      if (notificationTarget === 'comments') {
+        void openComments(post);
+      } else {
+        setCommentPost(null);
+      }
+    }).catch((error) => {
+      if (active) {
+        Alert.alert('Unable to open notification', getBackendErrorMessage(error, 'This post could not be opened.'));
+      }
+    }).finally(() => {
+      if (active) {
+        router.setParams({
+          notificationPostId: undefined,
+          notificationCommentId: undefined,
+          notificationTarget: undefined,
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      if (notificationOpenRequestRef.current === requestKey) {
+        notificationOpenRequestRef.current = null;
+      }
+    };
+  }, [notificationCommentId, notificationPostId, notificationTarget, openComments]);
 
   const handleCommentChange = useCallback((value: string) => {
     setCommentText(value);
@@ -1080,6 +1167,7 @@ export default function SocialScreen() {
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={[styles.screen, { backgroundColor: colors.background }]}>
       <FlatList
+        ref={feedListRef}
         data={posts}
         keyExtractor={(item) => String(item.id)}
         renderItem={renderPost}

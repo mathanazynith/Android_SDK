@@ -23,6 +23,7 @@ import {
 } from '../../src/utils/workoutCalculations';
 import { buildWorkoutExecutionPlan } from '../../src/utils/workoutPlanBuilder';
 import { getDistanceUnitCode } from '../../utils/distanceUnit';
+import type { WorkoutDetail } from './calendar/components/types';
 
 type DashboardActivePlanProps = {
   plan: CurrentWorkoutPlan;
@@ -48,6 +49,206 @@ const detailsFor = (workout: CurrentWorkout | null, unit: DistanceUnitType) => {
   ].filter(Boolean).join('  ·  ');
 };
 
+const workoutVisuals = (label: string, isRest: boolean, isBenchmark: boolean) => {
+  const normalizedLabel = label.toLowerCase();
+  const iconName: WorkoutDetail['iconName'] = isRest
+    ? 'moon-outline'
+    : normalizedLabel.includes('interval')
+      ? 'flash-outline'
+      : normalizedLabel.includes('tempo')
+        ? 'speedometer-outline'
+        : normalizedLabel.includes('recovery')
+          ? 'bicycle-outline'
+          : normalizedLabel.includes('long')
+            ? 'flame'
+            : 'walk-outline';
+  const accentColor = isRest
+    ? '#8A8F94'
+    : isBenchmark
+      ? '#F59E0B'
+      : normalizedLabel.includes('long')
+        ? '#F28C28'
+        : normalizedLabel.includes('tempo') || normalizedLabel.includes('interval')
+          ? '#1596E8'
+          : '#54B735';
+  return { iconName, accentColor };
+};
+
+const formatWorkoutDate = (value?: string | null) => {
+  const date = value ? new Date(`${value.slice(0, 10)}T00:00:00`) : new Date();
+  return {
+    rawDate: value?.slice(0, 10)
+      ?? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    day: date.toLocaleDateString(undefined, { weekday: 'short' }),
+    date: Number.isNaN(date.getTime())
+      ? ''
+      : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+  };
+};
+
+const toPlannedWorkoutDetail = (
+  workout: CurrentWorkout | null,
+  unit: DistanceUnitType,
+): WorkoutDetail => {
+  const isRest = !workout || isRestWorkout(workout);
+  const { rawDate, day: dateDay, date } = formatWorkoutDate(workout?.workout_date);
+  const day = workout?.weekday ? workout.weekday.slice(0, 3) : dateDay;
+  const title = workout?.title || workout?.workout_type || 'Rest Day';
+  const label = `${workout?.workout_type ?? 'Rest'} ${title}`;
+  const isBenchmark = Boolean(workout?.is_benchmark);
+  const visuals = workoutVisuals(label, isRest, isBenchmark);
+  const segments = workout?.segments.map((segment) => {
+    const distance = segment.rep_distance == null
+      ? ''
+      : formatDistanceFromMeters(segment.rep_distance, unit);
+    const duration = segment.duration == null ? '' : `${Math.round(segment.duration / 60)} min`;
+    const pace = segment.target_pace
+      ? formatPaceForUnit(segment.target_pace, segment.pace_unit, unit)
+      : '';
+    const rest = segment.rest_duration == null
+      ? ''
+      : `rest ${Math.round(segment.rest_duration / 60)} min`;
+    return {
+      order: segment.segment_order,
+      type: segment.segment_type,
+      repeats: segment.repeats,
+      distance,
+      rep_distance: segment.rep_distance,
+      duration,
+      pace,
+      rest,
+      notes: segment.notes,
+      summary: [
+        segment.segment_type,
+        segment.repeats > 1 ? `${segment.repeats}x` : '',
+        distance,
+        duration,
+        pace,
+        rest,
+        segment.notes,
+      ].filter(Boolean).join(' · '),
+    };
+  }) ?? [];
+  const distance = workout?.distance == null ? '' : formatDistanceFromMeters(workout.distance, unit);
+  const estimatedDuration = workout?.duration == null ? '' : `${Math.round(workout.duration / 60)} min`;
+  const targetPace = workout?.target_pace
+    ? formatPaceForUnit(workout.target_pace, workout.pace_unit, unit)
+    : '';
+  const warmUp = workout?.warmup == null ? '' : formatDistanceFromMeters(workout.warmup, unit);
+  const coolDown = workout?.cooldown == null ? '' : formatDistanceFromMeters(workout.cooldown, unit);
+
+  return {
+    id: workout?.id != null
+      ? String(workout.id)
+      : `${workout?.week_number ?? 'rest'}-${workout?.display_order ?? rawDate}-${rawDate}`,
+    workoutDbId: workout?.id,
+    rawDate,
+    weekNumber: workout?.week_number,
+    displayOrder: workout?.display_order,
+    day,
+    date,
+    title,
+    workoutType: isRest ? 'Recovery' : workout.workout_type,
+    ...visuals,
+    isRest,
+    isBenchmark,
+    benchmarkTitle: isBenchmark ? title : undefined,
+    benchmarkType: isBenchmark ? 'plan' : undefined,
+    description: workout?.notes || (isRest ? 'Active recovery' : 'Easy aerobic run'),
+    instructions: '',
+    warmUp,
+    steps: segments.map((segment) => segment.summary).filter(Boolean),
+    coolDown,
+    estimatedDuration,
+    estimatedCalories: '',
+    targetPace,
+    heartRateZone: workout?.zone ?? '',
+    distance,
+    distanceMeters: workout?.distance ?? null,
+    notes: workout?.notes ?? '',
+    segments: segments.map(({ summary: _summary, ...segment }) => segment),
+  };
+};
+
+const toCustomWorkoutDetail = (
+  workout: UserWorkoutResponse,
+  unit: DistanceUnitType,
+): WorkoutDetail => {
+  const isRest = `${workout.workout_type} ${workout.title}`.toLowerCase().includes('rest');
+  const { rawDate, day: dateDay, date } = formatWorkoutDate(workout.workout_date);
+  const day = workout.weekday?.slice(0, 3) || dateDay;
+  const title = workout.title || workout.workout_type || 'Workout';
+  const isBenchmark = Boolean(workout.is_benchmark);
+  const visuals = workoutVisuals(`${workout.workout_type} ${title}`, isRest, isBenchmark);
+  const segments = workout.segments.map((segment) => {
+    const segmentDistance = segment.rep_distance ?? segment.distance ?? segment.display_distance;
+    const distance = segmentDistance == null
+      ? ''
+      : formatDistanceFromMeters(segmentDistance, unit);
+    const duration = segment.duration == null ? '' : `${Math.round(segment.duration / 60)} min`;
+    const pace = segment.target_pace || segment.pace
+      ? formatPaceForUnit(segment.target_pace || segment.pace, segment.pace_unit, unit)
+      : '';
+    const rest = segment.rest_duration == null
+      ? ''
+      : `rest ${Math.round(segment.rest_duration / 60)} min`;
+    return {
+      order: segment.segment_order,
+      type: segment.segment_type,
+      repeats: segment.repeats,
+      distance,
+      rep_distance: segmentDistance,
+      duration,
+      pace,
+      rest,
+      notes: segment.notes,
+      summary: [
+        segment.segment_type,
+        segment.repeats > 1 ? `${segment.repeats}x` : '',
+        distance,
+        duration,
+        pace,
+        rest,
+        segment.notes,
+      ].filter(Boolean).join(' · '),
+    };
+  });
+  const formattedDistance = formatWorkoutDistance(workout, unit);
+  const formattedDuration = formatWorkoutDuration(workout);
+  const formattedPace = getTargetPace(workout, unit);
+
+  return {
+    id: String(workout.id),
+    workoutDbId: workout.id,
+    customWorkoutId: workout.is_custom ? workout.id : undefined,
+    rawDate,
+    weekNumber: workout.week_number ?? undefined,
+    displayOrder: workout.display_order,
+    day,
+    date,
+    title,
+    workoutType: isRest ? 'Recovery' : workout.workout_type,
+    ...visuals,
+    isRest,
+    isBenchmark,
+    benchmarkTitle: isBenchmark ? title : undefined,
+    benchmarkType: isBenchmark ? 'plan' : undefined,
+    description: workout.notes || (isRest ? 'Active recovery' : 'Easy aerobic run'),
+    instructions: '',
+    warmUp: '',
+    steps: segments.map((segment) => segment.summary).filter(Boolean),
+    coolDown: '',
+    estimatedDuration: formattedDuration === '--' ? '' : formattedDuration,
+    estimatedCalories: '',
+    targetPace: formattedPace === '--:--' ? '' : formattedPace,
+    heartRateZone: workout.zone,
+    distance: formattedDistance === '--' ? '' : formattedDistance,
+    distanceMeters: workout.distance,
+    notes: workout.notes,
+    segments: segments.map(({ summary: _summary, ...segment }) => segment),
+  };
+};
+
 const isRestWorkout = (workout: CurrentWorkout | null) =>
   Boolean(workout && `${workout.workout_type} ${workout.title}`.toLowerCase().includes('rest'));
 
@@ -64,8 +265,7 @@ export default function DashboardActivePlan({
     getDistanceUnitCode(user?.profile?.distance_unit) === 'mile' ? 'mi' : 'km';
   const paceUnitLabel = getPaceUnitLabel(profileUnit);
   const planCardRef = useRef<View | null>(null);
-  const scheduledWorkoutStartRef = useRef<View | null>(null);
-  const customHeroStartRef = useRef<View | null>(null);
+  const todayWorkoutCardRef = useRef<View | null>(null);
   const scheduledCustomStartRef = useRef<View | null>(null);
   const quickStartRecordRef = useRef<View | null>(null);
   const popularWorkoutRefs = useRef<Record<string, View | null>>({});
@@ -112,40 +312,18 @@ export default function DashboardActivePlan({
     });
   };
 
-  const handleStartTodayWorkout = (origin?: DashboardLaunchOrigin) => {
-    if (isRestDay) {
-      router.push({
-        pathname: '/(app)/training-plan',
-        params: getDashboardLaunchParams(origin),
-      });
-      return;
-    }
-
-    if (!todayWorkout) {
-      if (scheduledCustomWorkout) {
-        handleStartCustomWorkout(scheduledCustomWorkout, origin);
-        return;
-      }
-      router.push({
-        pathname: '/(app)/screens/map',
-        params: getDashboardLaunchParams(origin),
-      });
-      return;
-    }
-
+  const openWorkoutDetails = (workout: WorkoutDetail, origin?: DashboardLaunchOrigin) => {
     router.push({
-      pathname: '/(app)/workout-setup',
+      pathname: '/(app)/dashboard-workout-details',
       params: {
-        workoutTitle: todayWorkout.title || "Today's Workout",
-        workoutType: todayWorkout.workout_type,
-        targetPace: todayWorkout.target_pace || undefined,
-        duration: todayWorkout.duration ? String(Math.round(todayWorkout.duration / 60)) : undefined,
-        distance: todayWorkout.distance ? String(todayWorkout.distance) : undefined,
-        planSegments: todayWorkout.segments?.length ? JSON.stringify(todayWorkout.segments) : undefined,
-        workoutDbId: todayWorkout.id ? String(todayWorkout.id) : undefined,
-        ...getDashboardLaunchParams(origin),
+        workout: JSON.stringify(workout),
+        ...(getDashboardLaunchParams(origin) ?? {}),
       },
     });
+  };
+
+  const handleViewTodayWorkout = (origin?: DashboardLaunchOrigin) => {
+    openWorkoutDetails(toPlannedWorkoutDetail(todayWorkout, profileUnit), origin);
   };
 
   const openPopularWorkoutSetup = (
@@ -177,9 +355,10 @@ export default function DashboardActivePlan({
       {/* 1. Today's Workout Hero Card */}
       {showCustomInHero && scheduledCustomWorkout ? (
         <TouchableOpacity
+          ref={todayWorkoutCardRef}
           activeOpacity={0.92}
-          onPress={() => launchFromView(customHeroStartRef.current, (origin) =>
-            handleStartCustomWorkout(scheduledCustomWorkout, origin)
+          onPress={() => launchFromView(todayWorkoutCardRef.current, (origin) =>
+            openWorkoutDetails(toCustomWorkoutDetail(scheduledCustomWorkout, profileUnit), origin)
           )}
           style={[
             styles.todayHeroCard,
@@ -245,17 +424,18 @@ export default function DashboardActivePlan({
             )}
           </View>
 
-          <View ref={customHeroStartRef} style={[styles.startTodayButton, { backgroundColor: BRAND_GREEN }]}>
-            <Feather name="play" size={18} color="#081009" />
+          <View style={[styles.startTodayButton, { backgroundColor: BRAND_GREEN }]}>
+            <Feather name="arrow-right" size={18} color="#081009" />
             <DashboardText style={styles.startTodayButtonText}>
-              START TODAY&apos;S WORKOUT
+              VIEW WORKOUT DETAILS
             </DashboardText>
           </View>
         </TouchableOpacity>
       ) : (
         <TouchableOpacity
+          ref={todayWorkoutCardRef}
           activeOpacity={0.92}
-          onPress={() => launchFromView(scheduledWorkoutStartRef.current, handleStartTodayWorkout)}
+          onPress={() => launchFromView(todayWorkoutCardRef.current, handleViewTodayWorkout)}
           style={[
             styles.todayHeroCard,
             {
@@ -354,10 +534,10 @@ export default function DashboardActivePlan({
           ) : null}
 
           {!isRestDay ? (
-            <View ref={scheduledWorkoutStartRef} style={[styles.startTodayButton, { backgroundColor: BRAND_GREEN }]}>
-              <Feather name="play" size={18} color="#081009" />
+            <View style={[styles.startTodayButton, { backgroundColor: BRAND_GREEN }]}>
+              <Feather name="arrow-right" size={18} color="#081009" />
               <DashboardText style={styles.startTodayButtonText}>
-                START TODAY&apos;S WORKOUT
+                VIEW WORKOUT DETAILS
               </DashboardText>
             </View>
           ) : null}

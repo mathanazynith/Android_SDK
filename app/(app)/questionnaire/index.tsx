@@ -808,6 +808,10 @@ export default function QuestionnaireScreen() {
       : (isCompleteCandidate(eventCandidate) ? eventCandidate : null);
 
     const requestId = ++racePredictionRequestId.current;
+    // Never render a previous goal's validation result against the newly
+    // selected time while the backend is checking the updated candidate.
+    setRacePrediction(null);
+    setRacePredictionError(null);
     const timer = setTimeout(async () => {
       if (requestId !== racePredictionRequestId.current) return;
       if (!assessmentId || !candidate) {
@@ -832,6 +836,11 @@ export default function QuestionnaireScreen() {
           value = value.replace(/[: ]+$/, "").trim();
         }
         let customValues: Record<string, any> | null = answer.customValues ?? null;
+        if (customValues && ("__goalOption" in customValues || "__goalSourceTime" in customValues)) {
+          customValues = { ...customValues };
+          delete customValues.__goalOption;
+          delete customValues.__goalSourceTime;
+        }
         const selectedOption = question.options?.find((option) => String(option.id) === String(value));
         if (selectedOption?.requires_input) {
           const distance = customValues?.distance ?? customValues?.targetDistance;
@@ -916,7 +925,32 @@ export default function QuestionnaireScreen() {
     unit?: string | null,
     customValues?: any
   ) => {
+    const numericId = getNumericId(questionId);
+    const question = questions.find((item) => Number(item.backendId ?? getNumericId(item.id)) === numericId);
+    const existingCustomValues = allAnswers[String(numericId)]?.customValues;
+    if (
+      customValues === undefined
+      && existingCustomValues?.__goalOption
+      && question
+      && (question.assignment_role === "goal_time" || /goal.*time|time.*goal/i.test(`${question.slug ?? ""} ${question.question}`))
+    ) {
+      customValues = null;
+    }
     setAnswer(questionId, value, unit, customValues);
+  };
+
+  const selectRacePlanTime = (
+    questionId: string,
+    time: string,
+    option: "aggressive" | "system_predicted"
+  ) => {
+    const key = String(getNumericId(questionId));
+    const existingAnswer = allAnswers[key];
+    const sourceTime = existingAnswer?.customValues?.__goalSourceTime ?? existingAnswer?.value ?? time;
+    handleAnswer(questionId, time, null, {
+      __goalOption: option === "aggressive" ? "AGGRESSIVE" : "SYSTEM_PREDICTED",
+      __goalSourceTime: String(sourceTime),
+    });
   };
 
   // Handle custom change - MERGES customValues, never overwrites
@@ -1588,7 +1622,15 @@ export default function QuestionnaireScreen() {
                 }
                 // Set target time
                 if (nextValue.targetTime !== undefined && eventRegistrationGroup.targetTimeQuestion) {
-                  handleAnswer(eventRegistrationGroup.targetTimeQuestion.id, nextValue.targetTime);
+                  if (nextValue.goalOption) {
+                    selectRacePlanTime(
+                      eventRegistrationGroup.targetTimeQuestion.id,
+                      nextValue.targetTime,
+                      nextValue.goalOption === "AGGRESSIVE" ? "aggressive" : "system_predicted"
+                    );
+                  } else {
+                    handleAnswer(eventRegistrationGroup.targetTimeQuestion.id, nextValue.targetTime);
+                  }
                 }
               }}
             />
@@ -1668,7 +1710,14 @@ export default function QuestionnaireScreen() {
                       prediction={racePrediction}
                       isLoading={isRacePredictionLoading}
                       error={racePredictionError}
-                      onSelectTime={(time) => handleAnswer(question.id, time)}
+                      selectedPlanOption={
+                        racePrediction?.plan_options?.aggressive?.target_time === String(value ?? "")
+                          ? "aggressive"
+                          : racePrediction?.plan_options?.system_predicted?.target_time === String(value ?? "")
+                            ? "system_predicted"
+                            : null
+                      }
+                      onSelectTime={(time, option) => selectRacePlanTime(question.id, time, option)}
                     />
                   )}
                 </View>

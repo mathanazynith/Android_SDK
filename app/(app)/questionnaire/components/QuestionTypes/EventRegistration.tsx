@@ -91,14 +91,17 @@ export function RacePredictionCard({
   prediction,
   isLoading = false,
   error,
+  selectedPlanOption = null,
   onSelectTime,
 }: {
   prediction?: RacePrediction | null;
   isLoading?: boolean;
   error?: string | null;
-  onSelectTime?: (time: string) => void;
+  selectedPlanOption?: "aggressive" | "system_predicted" | null;
+  onSelectTime?: (time: string, option: "aggressive" | "system_predicted") => void;
 }) {
   const { colors } = useTheme();
+  const [expandedForSelection, setExpandedForSelection] = useState<string | null>(null);
   if (!isLoading && !prediction && !error) return null;
 
   const goalStatus = String(prediction?.goal_status ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
@@ -118,6 +121,8 @@ export function RacePredictionCard({
   const trainingDates = prediction?.training_period?.start_date && prediction.training_period.target_date
     ? `${prediction.training_period.start_date} – ${prediction.training_period.target_date}`
     : null;
+  const showPlanOptions = selectedPlanOption === null
+    || expandedForSelection === selectedPlanOption;
   const rows: [string, string | null | undefined][] = [
     ["Your goal", prediction?.goal_time],
     ["Predicted race time", prediction?.predicted_time],
@@ -162,33 +167,59 @@ export function RacePredictionCard({
           </View>
           {goalStatus === "BORDERLINE" && prediction.plan_options && onSelectTime ? (
             <View style={styles.planOptions}>
-              <Text style={[styles.predictionLabel, { color: colors.textSecondary }]}>
-                Choose a suggested time or adjust the time above
-              </Text>
-              {(["aggressive", "system_predicted"] as const).map((key) => {
-                const option = prediction.plan_options?.[key];
-                if (!option?.target_time) return null;
-                const title = key === "system_predicted" ? "System-predicted time" : "Aggressive goal time";
-                const planName = option.training_sequence?.recommended_plan_name;
-                const duration = option.training_sequence?.recommended_plan_duration_weeks;
-                return (
-                  <Pressable
-                    key={key}
-                    accessibilityRole="button"
-                    onPress={() => onSelectTime(option.target_time!)}
-                    style={[styles.planOption, { backgroundColor: colors.surfaceRaised, borderColor: colors.border }]}
-                  >
-                    <Text style={[styles.planOptionTitle, { color: colors.textPrimary }]}>{title}</Text>
-                    <Text style={[styles.planOptionTime, { color: colors.textPrimary }]}>{option.target_time}</Text>
-                    <Text style={[styles.planOptionAction, { color: colors.primary }]}>Use time</Text>
-                    {planName ? (
-                      <Text style={[styles.predictionMessage, { color: colors.textSecondary }]}>
-                        {planName}{duration ? ` · ${duration} weeks` : ""}
-                      </Text>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
+              {showPlanOptions ? (
+                <>
+                  <Text style={[styles.predictionLabel, { color: colors.textSecondary }]}>
+                    Choose a suggested time or adjust the time above
+                  </Text>
+                  {(["aggressive", "system_predicted"] as const).map((key) => {
+                    const option = prediction.plan_options?.[key];
+                    if (!option?.target_time) return null;
+                    const title = key === "system_predicted" ? "System-predicted time" : "Aggressive goal time";
+                    const planName = option.training_sequence?.recommended_plan_name;
+                    const duration = option.training_sequence?.recommended_plan_duration_weeks;
+                    const selected = selectedPlanOption === key;
+                    return (
+                      <Pressable
+                        key={key}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          setExpandedForSelection(null);
+                          onSelectTime(option.target_time!, key);
+                        }}
+                        accessibilityState={{ selected }}
+                        style={[styles.planOption, { backgroundColor: colors.surfaceRaised, borderColor: selected ? colors.primary : colors.border }, selected && styles.planOptionSelected]}
+                      >
+                        <Text style={[styles.planOptionTitle, { color: colors.textPrimary }]}>{title}</Text>
+                        <Text style={[styles.planOptionTime, { color: colors.textPrimary }]}>{option.target_time}</Text>
+                        <Text style={[styles.planOptionAction, { color: colors.primary }]}>{selected ? "Selected" : "Use time"}</Text>
+                        {planName ? (
+                          <Text style={[styles.predictionMessage, { color: colors.textSecondary }]}>
+                            {planName}{duration ? ` · ${duration} weeks` : ""}
+                          </Text>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                  {selectedPlanOption ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setExpandedForSelection(null)}
+                      style={styles.planOptionsToggle}
+                    >
+                      <Text style={[styles.planOptionsToggleText, { color: colors.primary }]}>Hide suggested times</Text>
+                    </Pressable>
+                  ) : null}
+                </>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setExpandedForSelection(selectedPlanOption)}
+                  style={styles.planOptionsToggle}
+                >
+                  <Text style={[styles.planOptionsToggleText, { color: colors.primary }]}>Change suggested time</Text>
+                </Pressable>
+              )}
             </View>
           ) : null}
         </>
@@ -219,6 +250,11 @@ const EventRegistration: React.FC<EventRegistrationProps> = ({
   const [trainingStartDate, setTrainingStartDate] = useState(value?.trainingStartDate || "");
   const [distanceState, setDistanceState] = useState(value?.targetDistance || value?.distance || customValues?.distance || "");
   const [targetTime, setTargetTime] = useState(value?.targetTime || customValues?.targetTime || "");
+  const selectedPlanOption = racePrediction?.plan_options?.aggressive?.target_time === targetTime
+    ? "aggressive"
+    : racePrediction?.plan_options?.system_predicted?.target_time === targetTime
+      ? "system_predicted"
+      : null;
   const [selectedDistanceValue, setSelectedDistanceValue] = useState<string | undefined>(selectedValue);
   const selectedDistanceValueRef = useRef<string | undefined>(selectedValue);
 
@@ -272,6 +308,7 @@ const EventRegistration: React.FC<EventRegistrationProps> = ({
     distance: string;
     targetDistance: string;
     targetTime: string;
+    goalOption?: "AGGRESSIVE" | "SYSTEM_PREDICTED" | null;
     eventDistanceValue?: string;
     eventDistanceCustomValues?: Record<string, any> | null;
   }
@@ -454,9 +491,13 @@ const EventRegistration: React.FC<EventRegistrationProps> = ({
         prediction={racePrediction}
         isLoading={isRacePredictionLoading}
         error={racePredictionError}
-        onSelectTime={(time) => {
+        selectedPlanOption={selectedPlanOption}
+        onSelectTime={(time, option) => {
           setTargetTime(time);
-          emitChange({ targetTime: time });
+          emitChange({
+            targetTime: time,
+            goalOption: option === "aggressive" ? "AGGRESSIVE" : "SYSTEM_PREDICTED",
+          });
         }}
       />
     </View>
@@ -517,7 +558,10 @@ const styles = StyleSheet.create({
   predictionLabel: { flex: 1, fontSize: 14 },
   predictionValue: { fontSize: 14, fontWeight: "700", textAlign: "right" },
   planOptions: { gap: 8, marginTop: 4 },
+  planOptionsToggle: { alignSelf: "flex-start", paddingVertical: 6 },
+  planOptionsToggleText: { fontSize: 14, fontWeight: "700" },
   planOption: { borderWidth: 1, borderRadius: 10, padding: 12, gap: 3 },
+  planOptionSelected: { borderWidth: 2 },
   planOptionTitle: { fontSize: 14, fontWeight: "600" },
   planOptionTime: { fontSize: 16, fontWeight: "700" },
   planOptionAction: { fontSize: 14, fontWeight: "700", position: "absolute", right: 12, top: 31 },

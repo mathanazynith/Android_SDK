@@ -78,14 +78,25 @@ function AppLayoutContent() {
     return (
       <TabZoomTransition
         key={route.key}
+        style={route.name === 'screens/map' && launchOrigin
+          ? { backgroundColor: colors.background }
+          : undefined}
         launchOrigin={launchOrigin}
-        originDuration={route.name === 'activity/[id]' ? 520 : undefined}
+        opaqueTransition={route.name === 'screens/map'}
+        originDuration={
+          route.name === 'screens/map'
+            ? 580
+            : route.name === 'activity/[id]'
+              ? 520
+              : undefined
+        }
         originCloseDuration={route.name === 'activity/[id]' ? 480 : undefined}
         manualClose={
           route.name === 'screens/notifications'
           || route.name === 'profile-info'
           || route.name === 'profile-edit'
           || route.name === 'profile-subscription'
+          || route.name === 'dashboard-workout-details'
           || route.name === 'activity/[id]'
         }
         animate={Boolean(launchOrigin) || (route.name !== 'screens/map' && !nestedStackRouteNames.has(route.name))}
@@ -113,6 +124,15 @@ function AppLayoutContent() {
       <Stack.Screen name="plan-confirmation" options={{ headerShown: false, gestureEnabled: false }} />
       <Stack.Screen name="plan-recommendation" options={{ headerShown: false, gestureEnabled: false }} />
       <Stack.Screen name="training-plan" options={{ headerShown: false, animation: 'none' }} />
+      <Stack.Screen
+        name="dashboard-workout-details"
+        options={{
+          animation: 'none',
+          presentation: 'transparentModal',
+          contentStyle: { backgroundColor: 'transparent' },
+          gestureEnabled: false,
+        }}
+      />
       <Stack.Screen name="calendar" options={{ headerShown: false }} />
       <Stack.Screen name="activity/index" options={{ headerShown: false, animation: 'none' }} />
       <Stack.Screen name="profile" options={{ animation: 'none' }} />
@@ -144,7 +164,21 @@ function AppLayoutContent() {
             }}
           />
           <Stack.Screen name="screens/weather-details" />
-          <Stack.Screen name="screens/map" options={{ gestureEnabled: !activeRun?.active }} />
+          <Stack.Screen
+            name="screens/map"
+            options={({ route }) => {
+              const hasLaunchOrigin = Boolean(getDashboardLaunchOrigin(route.params));
+              return {
+                gestureEnabled: !activeRun?.active,
+                ...(hasLaunchOrigin
+                  ? {
+                      presentation: 'transparentModal' as const,
+                      contentStyle: { backgroundColor: 'transparent' },
+                    }
+                  : {}),
+              };
+            }}
+          />
           <Stack.Screen name="workout-recovery" options={{
             headerShown: false,
             presentation: 'formSheet',

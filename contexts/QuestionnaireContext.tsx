@@ -835,6 +835,12 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
         (opt) => String(opt.id) === String(value)
       );
 
+      if (customValues && ("__goalOption" in customValues || "__goalSourceTime" in customValues)) {
+        customValues = { ...customValues };
+        delete customValues.__goalOption;
+        delete customValues.__goalSourceTime;
+      }
+
       if (selectedOption?.requires_input) {
         const distance = customValues?.distance;
         const unit = customValues?.unit || "km";
@@ -887,7 +893,30 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
       const finalPageNumber = Math.max(0, ...questions.map((question) => question.page_no ?? 0));
       const isFinalPageSubmission = finalPageNumber === 0 || previousNavigation.page_no >= finalPageNumber;
 
-      const result = await assessmentService.submitAnswers(assessmentId, payload);
+      const selectedGoalAnswer = currentPageQuestions
+        .map((question) => ({
+          question,
+          answer: allAnswers[String(question.backendId ?? getNumericId(question.id))],
+        }))
+        .find(({ question, answer }) =>
+          answer?.customValues?.__goalOption
+          && (question.assignment_role === "goal_time"
+            || /goal.*time|time.*goal/i.test(`${question.slug ?? ""} ${question.question}`))
+        );
+      const selectedGoalCustomValues = selectedGoalAnswer?.answer.customValues;
+      const goalSelection = selectedGoalAnswer && selectedGoalCustomValues
+        ? {
+            option: selectedGoalCustomValues.__goalOption,
+            time: String(selectedGoalCustomValues.__goalSourceTime ?? selectedGoalAnswer.answer.value ?? ""),
+          }
+        : undefined;
+      if (selectedGoalAnswer && goalSelection) {
+        const timeAnswer = payload.find(
+          (answer) => answer.question_id === (selectedGoalAnswer.question.backendId ?? getNumericId(selectedGoalAnswer.question.id))
+        );
+        if (timeAnswer) timeAnswer.value = goalSelection.time;
+      }
+      const result = await assessmentService.submitAnswers(assessmentId, payload, goalSelection);
 
       // Some backend deployments return validation failures with HTTP 200.
       // Treat the body as authoritative and keep the current page in that case.

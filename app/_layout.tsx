@@ -38,7 +38,11 @@ function RootSurface({ children }: { children: ReactNode }) {
       const responseId = `${response.notification.request.identifier}:${response.actionIdentifier}`;
       if (handledNotificationIds.current.has(responseId)) return;
       handledNotificationIds.current.add(responseId);
-      const data = response.notification.request.content.data as { screen?: string; trackingActive?: boolean };
+      const data = response.notification.request.content.data as {
+        screen?: string;
+        trackingActive?: boolean;
+        workoutSummary?: boolean;
+      };
       console.info('[NotificationLifecycle] NOTIFICATION_CLICKED', {
         screen: data.screen ?? null,
         trackingActive: Boolean(data.trackingActive),
@@ -53,6 +57,8 @@ function RootSurface({ children }: { children: ReactNode }) {
             ? { notificationAction: LIVE_TRACKING_STOP_ACTION }
             : undefined,
         });
+      } else if (data.screen === LIVE_TRACKING_ROUTE && data.workoutSummary) {
+        router.replace({ pathname: '/(app)/activity' });
       }
     };
 

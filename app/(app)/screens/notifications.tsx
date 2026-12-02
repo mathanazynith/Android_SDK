@@ -228,7 +228,11 @@ export default function NotificationsScreen() {
         console.warn('[Notifications] Mark read failed', requestError);
       }
   
-      const destination = getNotificationDestination(notification.type, notification.data);
+      const destination = getNotificationDestination(notification.type, {
+        ...notification.data,
+        title: notification.title,
+        message: notification.message,
+      });
       if (destination) router.push(destination as never);
     };
   
