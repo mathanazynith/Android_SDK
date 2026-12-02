@@ -391,6 +391,8 @@ export const assessmentAPI = {
     api.get(`/assessments/${assessmentId}/results/`),
   checkAPI: (assessmentId: number, payload: Record<string, unknown>) =>
     api.post(`/assessments/${assessmentId}/race-prediction/check/`, payload),
+  validateAnswers: (assessmentId: number, answers: Array<Record<string, unknown>>) =>
+    api.post(`/assessments/${assessmentId}/answers/validate/`, { answers }),
 };
 
 // The server generates and persists the user's Couch-to-5K calendar after a

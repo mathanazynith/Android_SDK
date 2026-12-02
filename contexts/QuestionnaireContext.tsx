@@ -723,6 +723,15 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
       const question = questions.find((item) => String(item.backendId ?? getNumericId(item.id)) === String(getNumericId(questionId)));
       if (!question) return { valid: true };
 
+      // These constraints are configured and enforced by the backend. Keep
+      // the user's selection visible and let the non-saving validation request
+      // return the authoritative message instead of duplicating its rules.
+      if (
+        question.selection_count_source_id
+        || question.validate_consecutive_selections
+        || question.selection_subset_source_id
+      ) return { valid: true };
+
       const key = String(getNumericId(questionId));
       const existingAnswer = allAnswers[key];
 

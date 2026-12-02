@@ -131,6 +131,7 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
   const tickPlayer = useAudioPlayer(require('../assets/audio/assessment-wheel-tick.wav'));
   const [time, setTime] = useState<TimeParts>(() => parseTimeValue(value, maxHours, allowEmpty));
   const timeRef = useRef(time);
+  const lastEmittedTimeRef = useRef<string | null>(null);
   const didApplyDefaultRef = useRef(false);
 
   const itemHeight = compact ? COMPACT_ITEM_HEIGHT : ITEM_HEIGHT;
@@ -205,6 +206,30 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
   }, [itemHeight]);
 
   const handleWheelStep = useCallback((axis: WheelAxis, index: number) => {
+    if (isProgrammaticScrollRef.current[axis]) return;
+
+    // Keep the selected value, dependent displays, and parent validation in
+    // sync while the wheel is moving. Finalization still owns ref/index commits
+    // and rollover-wheel positioning below.
+    const previousIndex = axis === 'hours'
+      ? hoursIndexRef.current
+      : axis === 'minutes'
+        ? minutesIndexRef.current
+        : secondsIndexRef.current;
+    if (index !== previousIndex) {
+      const { nextTime } = calculateRolloverTime(
+        timeRef.current,
+        axis,
+        index,
+        previousIndex,
+        maxHours,
+      );
+      setTime(nextTime);
+      const formatted = formatTimeValue(nextTime);
+      lastEmittedTimeRef.current = formatted;
+      onChange(formatted);
+    }
+
     if (lastTickedIndexRef.current[axis] === index) return;
     lastTickedIndexRef.current[axis] = index;
 
@@ -224,7 +249,7 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
     // Reuse the preloaded local tick; never load audio or update React state
     // from the high-frequency scroll callback.
     void tickPlayer.seekTo(0).then(() => tickPlayer.play()).catch(() => undefined);
-  }, [tickPlayer]);
+  }, [maxHours, onChange, tickPlayer]);
 
   const hoursScrollHandler = useWheelScrollHandler('hours', itemHeight, handleWheelStep);
   const minutesScrollHandler = useWheelScrollHandler('minutes', itemHeight, handleWheelStep);
@@ -300,9 +325,14 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
   // synchronize when an externally supplied value actually differs.
   useEffect(() => {
     const nextTime = parseTimeValue(value, maxHours, allowEmpty);
+    if (value && value === lastEmittedTimeRef.current) {
+      setTime(nextTime);
+      return;
+    }
     if (formatTimeValue(timeRef.current) === formatTimeValue(nextTime)) return;
 
     timeRef.current = nextTime;
+    lastEmittedTimeRef.current = null;
     setTime(nextTime);
     requestAnimationFrame(() => scrollToTime(nextTime));
   }, [allowEmpty, maxHours, scrollToTime, value]);
@@ -346,7 +376,9 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
 
     timeRef.current = nextTime;
     setTime(nextTime);
-    onChange(formatTimeValue(nextTime));
+    const formatted = formatTimeValue(nextTime);
+    lastEmittedTimeRef.current = formatted;
+    onChange(formatted);
 
     if (cycleDelta !== 0) {
       // Update minutes wheel with smooth animation
@@ -392,7 +424,9 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
 
     timeRef.current = nextTime;
     setTime(nextTime);
-    onChange(formatTimeValue(nextTime));
+    const formatted = formatTimeValue(nextTime);
+    lastEmittedTimeRef.current = formatted;
+    onChange(formatted);
 
     if (cycleDelta !== 0 && nextTime.hours !== hoursIndexRef.current) {
       hoursIndexRef.current = nextTime.hours;
@@ -423,7 +457,9 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
 
     timeRef.current = nextTime;
     setTime(nextTime);
-    onChange(formatTimeValue(nextTime));
+    const formatted = formatTimeValue(nextTime);
+    lastEmittedTimeRef.current = formatted;
+    onChange(formatted);
   }, [hoursArray.length, maxHours, onChange, scrollIndexFromOffset]);
 
 
