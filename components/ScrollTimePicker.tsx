@@ -65,39 +65,38 @@ export {
   type TimeParts,
 };
 
-const WheelValue = ({
+const WheelValue = React.memo(({
   value,
   unit,
   selected,
-  accentColor,
+  highlightColor,
+  textPrimary,
+  textTertiary,
   compact = false,
 }: {
   value: number;
   unit: string;
   selected: boolean;
-  accentColor?: string;
+  highlightColor: string;
+  textPrimary: string;
+  textSecondary: string;
+  textTertiary: string;
   compact?: boolean;
 }) => {
-  const { colors } = useTheme();
-  const highlightColor = accentColor || colors.primary;
   return (
     <Text
       style={[
         compact ? styles.itemTextCompact : styles.itemText,
-        { color: colors.textTertiary, opacity: selected ? 1 : 0.72 },
-        selected && { color: colors.textPrimary },
+        { color: selected ? textPrimary : textTertiary, opacity: selected ? 1 : 0.72 },
       ]}
     >
-      <Text>{String(value).padStart(2, "0")}</Text>
-      <Text style={{ color: selected ? highlightColor : colors.textSecondary }}>
-        {unit}
-      </Text>
+      {`${String(value).padStart(2, "0")}${unit}`}
     </Text>
   );
-};
+});
 
-const CYCLE_COUNT = 15;
-const CENTER_CYCLE = Math.floor(CYCLE_COUNT / 2); // 7
+const CYCLE_COUNT = 3;
+const CENTER_CYCLE = Math.floor(CYCLE_COUNT / 2); // 1
 
 interface LoopingItem {
   index: number;
@@ -128,10 +127,17 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
   compact = false,
 }) => {
   const { colors } = useTheme();
+  const highlightColor = accentColor || colors.primary;
   const tickPlayer = useAudioPlayer(require('../assets/audio/assessment-wheel-tick.wav'));
   const [time, setTime] = useState<TimeParts>(() => parseTimeValue(value, maxHours, allowEmpty));
+  const [wheelsReady, setWheelsReady] = useState(false);
   const timeRef = useRef(time);
   const didApplyDefaultRef = useRef(false);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setWheelsReady(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
 
   const itemHeight = compact ? COMPACT_ITEM_HEIGHT : ITEM_HEIGHT;
   const scrollViewHeight = itemHeight * VISIBLE_ITEMS;
@@ -274,7 +280,7 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
   // Silent re-centering to keep infinite scroll bounds around the middle cycle
   const checkAndRecenter = useCallback((axis: 'seconds' | 'minutes', currentIndex: number, currentValue: number) => {
     const currentCycle = Math.floor(currentIndex / 60);
-    if (currentCycle < 3 || currentCycle > 11) {
+    if (currentCycle < 1 || currentCycle > CYCLE_COUNT - 2) {
       const recenteredIndex = CENTER_CYCLE * 60 + currentValue;
       setTimeout(() => {
         if (axis === 'seconds') {
@@ -308,11 +314,12 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
   }, [allowEmpty, maxHours, scrollToTime, value]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    if (!wheelsReady) return;
+    const id = requestAnimationFrame(() => {
       scrollToTime(timeRef.current, false);
-    }, 30);
-    return () => clearTimeout(timer);
-  }, [scrollToTime]);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [scrollToTime, wheelsReady]);
 
   // Keep the displayed default, parent answer, validation, and pace in sync
   // even when a time question is opened with no saved value yet.
@@ -468,39 +475,67 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
 
         {/* Hours Column */}
         <View style={[styles.columnWrapper, { height: scrollViewHeight }]}>
-          <Animated.ScrollView
-            ref={hoursScrollRef}
-            style={[styles.scrollColumn, { height: scrollViewHeight }]}
-            contentContainerStyle={{
-              paddingTop: itemHeight,
-              paddingBottom: itemHeight,
-            }}
-            contentOffset={{ x: 0, y: initialHoursOffset }}
-            removeClippedSubviews
-            scrollEventThrottle={16}
-            onScroll={hoursScrollHandler}
-            onScrollBeginDrag={() => { isProgrammaticScrollRef.current.hours = false; }}
-            onMomentumScrollEnd={(event) => finalizeHoursScroll(event.nativeEvent.contentOffset.y)}
-            onScrollEndDrag={(event) => finalizeHoursScroll(event.nativeEvent.contentOffset.y)}
-            scrollEnabled={true}
-            nestedScrollEnabled={true}
-            showsVerticalScrollIndicator={false}
-            snapToInterval={itemHeight}
-            snapToAlignment="center"
-            decelerationRate="fast"
-          >
-            {hoursArray.map((hour) => (
-              <View key={`hour-${hour}`} style={[styles.item, { height: itemHeight }]}>
-                <WheelValue
-                  value={hour}
-                  unit="h"
-                  selected={hour === time.hours}
-                  accentColor={accentColor}
-                  compact={compact}
-                />
-              </View>
-            ))}
-          </Animated.ScrollView>
+          {wheelsReady ? (
+            <Animated.ScrollView
+              ref={hoursScrollRef}
+              style={[styles.scrollColumn, { height: scrollViewHeight }]}
+              contentContainerStyle={{
+                paddingTop: itemHeight,
+                paddingBottom: itemHeight,
+              }}
+              contentOffset={{ x: 0, y: initialHoursOffset }}
+              removeClippedSubviews
+              scrollEventThrottle={16}
+              onScroll={hoursScrollHandler}
+              onScrollBeginDrag={() => { isProgrammaticScrollRef.current.hours = false; }}
+              onMomentumScrollEnd={(event) => finalizeHoursScroll(event.nativeEvent.contentOffset.y)}
+              onScrollEndDrag={(event) => finalizeHoursScroll(event.nativeEvent.contentOffset.y)}
+              scrollEnabled={true}
+              nestedScrollEnabled={true}
+              showsVerticalScrollIndicator={false}
+              snapToInterval={itemHeight}
+              snapToAlignment="center"
+              decelerationRate="fast"
+            >
+              {hoursArray.map((hour) => (
+                <View key={`hour-${hour}`} style={[styles.item, { height: itemHeight }]}>
+                  <WheelValue
+                    value={hour}
+                    unit="h"
+                    selected={hour === time.hours}
+                    highlightColor={highlightColor}
+                    textPrimary={colors.textPrimary}
+                    textSecondary={colors.textSecondary}
+                    textTertiary={colors.textTertiary}
+                    compact={compact}
+                  />
+                </View>
+              ))}
+            </Animated.ScrollView>
+          ) : (
+            <View>
+              {[
+                time.hours > 0 ? time.hours - 1 : null,
+                time.hours,
+                time.hours < maxHours ? time.hours + 1 : null,
+              ].map((val, idx) => (
+                <View key={`h-ph-${idx}`} style={[styles.item, { height: itemHeight }]}>
+                  {val !== null ? (
+                    <WheelValue
+                      value={val}
+                      unit="h"
+                      selected={idx === 1}
+                      highlightColor={highlightColor}
+                      textPrimary={colors.textPrimary}
+                      textSecondary={colors.textSecondary}
+                      textTertiary={colors.textTertiary}
+                      compact={compact}
+                    />
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          )}
         </View>
 
         {/* Separator */}
@@ -516,39 +551,65 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
 
         {/* Minutes Column */}
         <View style={[styles.columnWrapper, { height: scrollViewHeight }]}>
-          <Animated.ScrollView
-            ref={minutesScrollRef}
-            style={[styles.scrollColumn, { height: scrollViewHeight }]}
-            contentContainerStyle={{
-              paddingTop: itemHeight,
-              paddingBottom: itemHeight,
-            }}
-            contentOffset={{ x: 0, y: initialMinutesOffset }}
-            removeClippedSubviews
-            scrollEventThrottle={16}
-            onScroll={minutesScrollHandler}
-            onScrollBeginDrag={() => { isProgrammaticScrollRef.current.minutes = false; }}
-            onMomentumScrollEnd={(event) => finalizeMinutesScroll(event.nativeEvent.contentOffset.y)}
-            onScrollEndDrag={(event) => finalizeMinutesScroll(event.nativeEvent.contentOffset.y)}
-            scrollEnabled={true}
-            nestedScrollEnabled={true}
-            showsVerticalScrollIndicator={false}
-            snapToInterval={itemHeight}
-            snapToAlignment="center"
-            decelerationRate="fast"
-          >
-            {minutesArray.map((item) => (
-              <View key={`minute-${item.index}`} style={[styles.item, { height: itemHeight }]}>
-                <WheelValue
-                  value={item.value}
-                  unit="m"
-                  selected={item.value === time.minutes}
-                  accentColor={accentColor}
-                  compact={compact}
-                />
-              </View>
-            ))}
-          </Animated.ScrollView>
+          {wheelsReady ? (
+            <Animated.ScrollView
+              ref={minutesScrollRef}
+              style={[styles.scrollColumn, { height: scrollViewHeight }]}
+              contentContainerStyle={{
+                paddingTop: itemHeight,
+                paddingBottom: itemHeight,
+              }}
+              contentOffset={{ x: 0, y: initialMinutesOffset }}
+              removeClippedSubviews
+              scrollEventThrottle={16}
+              onScroll={minutesScrollHandler}
+              onScrollBeginDrag={() => { isProgrammaticScrollRef.current.minutes = false; }}
+              onMomentumScrollEnd={(event) => finalizeMinutesScroll(event.nativeEvent.contentOffset.y)}
+              onScrollEndDrag={(event) => finalizeMinutesScroll(event.nativeEvent.contentOffset.y)}
+              scrollEnabled={true}
+              nestedScrollEnabled={true}
+              showsVerticalScrollIndicator={false}
+              snapToInterval={itemHeight}
+              snapToAlignment="center"
+              decelerationRate="fast"
+            >
+              {minutesArray.map((item) => (
+                <View key={`minute-${item.index}`} style={[styles.item, { height: itemHeight }]}>
+                  <WheelValue
+                    value={item.value}
+                    unit="m"
+                    selected={item.value === time.minutes}
+                    highlightColor={highlightColor}
+                    textPrimary={colors.textPrimary}
+                    textSecondary={colors.textSecondary}
+                    textTertiary={colors.textTertiary}
+                    compact={compact}
+                  />
+                </View>
+              ))}
+            </Animated.ScrollView>
+          ) : (
+            <View>
+              {[
+                (time.minutes + 59) % 60,
+                time.minutes,
+                (time.minutes + 1) % 60,
+              ].map((val, idx) => (
+                <View key={`m-ph-${idx}`} style={[styles.item, { height: itemHeight }]}>
+                  <WheelValue
+                    value={val}
+                    unit="m"
+                    selected={idx === 1}
+                    highlightColor={highlightColor}
+                    textPrimary={colors.textPrimary}
+                    textSecondary={colors.textSecondary}
+                    textTertiary={colors.textTertiary}
+                    compact={compact}
+                  />
+                </View>
+              ))}
+            </View>
+          )}
         </View>
 
         {/* Separator */}
@@ -564,39 +625,65 @@ export const ScrollTimePicker: React.FC<ScrollTimePickerProps> = ({
 
         {/* Seconds Column */}
         <View style={[styles.columnWrapper, { height: scrollViewHeight }]}>
-          <Animated.ScrollView
-            ref={secondsScrollRef}
-            style={[styles.scrollColumn, { height: scrollViewHeight }]}
-            contentContainerStyle={{
-              paddingTop: itemHeight,
-              paddingBottom: itemHeight,
-            }}
-            contentOffset={{ x: 0, y: initialSecondsOffset }}
-            removeClippedSubviews
-            scrollEventThrottle={16}
-            onScroll={secondsScrollHandler}
-            onScrollBeginDrag={() => { isProgrammaticScrollRef.current.seconds = false; }}
-            onMomentumScrollEnd={(event) => finalizeSecondsScroll(event.nativeEvent.contentOffset.y)}
-            onScrollEndDrag={(event) => finalizeSecondsScroll(event.nativeEvent.contentOffset.y)}
-            scrollEnabled={true}
-            nestedScrollEnabled={true}
-            showsVerticalScrollIndicator={false}
-            snapToInterval={itemHeight}
-            snapToAlignment="center"
-            decelerationRate="fast"
-          >
-            {secondsArray.map((item) => (
-              <View key={`second-${item.index}`} style={[styles.item, { height: itemHeight }]}>
-                <WheelValue
-                  value={item.value}
-                  unit="s"
-                  selected={item.value === time.seconds}
-                  accentColor={accentColor}
-                  compact={compact}
-                />
-              </View>
-            ))}
-          </Animated.ScrollView>
+          {wheelsReady ? (
+            <Animated.ScrollView
+              ref={secondsScrollRef}
+              style={[styles.scrollColumn, { height: scrollViewHeight }]}
+              contentContainerStyle={{
+                paddingTop: itemHeight,
+                paddingBottom: itemHeight,
+              }}
+              contentOffset={{ x: 0, y: initialSecondsOffset }}
+              removeClippedSubviews
+              scrollEventThrottle={16}
+              onScroll={secondsScrollHandler}
+              onScrollBeginDrag={() => { isProgrammaticScrollRef.current.seconds = false; }}
+              onMomentumScrollEnd={(event) => finalizeSecondsScroll(event.nativeEvent.contentOffset.y)}
+              onScrollEndDrag={(event) => finalizeSecondsScroll(event.nativeEvent.contentOffset.y)}
+              scrollEnabled={true}
+              nestedScrollEnabled={true}
+              showsVerticalScrollIndicator={false}
+              snapToInterval={itemHeight}
+              snapToAlignment="center"
+              decelerationRate="fast"
+            >
+              {secondsArray.map((item) => (
+                <View key={`second-${item.index}`} style={[styles.item, { height: itemHeight }]}>
+                  <WheelValue
+                    value={item.value}
+                    unit="s"
+                    selected={item.value === time.seconds}
+                    highlightColor={highlightColor}
+                    textPrimary={colors.textPrimary}
+                    textSecondary={colors.textSecondary}
+                    textTertiary={colors.textTertiary}
+                    compact={compact}
+                  />
+                </View>
+              ))}
+            </Animated.ScrollView>
+          ) : (
+            <View>
+              {[
+                (time.seconds + 59) % 60,
+                time.seconds,
+                (time.seconds + 1) % 60,
+              ].map((val, idx) => (
+                <View key={`s-ph-${idx}`} style={[styles.item, { height: itemHeight }]}>
+                  <WheelValue
+                    value={val}
+                    unit="s"
+                    selected={idx === 1}
+                    highlightColor={highlightColor}
+                    textPrimary={colors.textPrimary}
+                    textSecondary={colors.textSecondary}
+                    textTertiary={colors.textTertiary}
+                    compact={compact}
+                  />
+                </View>
+              ))}
+            </View>
+          )}
         </View>
       </View>
 
