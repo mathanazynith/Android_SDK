@@ -30,6 +30,7 @@ import { storage } from "./storage";
 
 interface User {
   id: number;
+  created_at?: string;
   email: string;
   username: string;
   first_name: string;

@@ -17,6 +17,8 @@ import TrainingCalendarCard from './components/TrainingCalendarCard';
 import { RunningPlanData, RunningPlanWeek, WorkoutDetail } from './components/types';
 import WorkoutModal from './components/WorkoutModal';
 import { formatDistanceMeters } from '../../../src/utils/distance';
+import { formatPaceForUnit, type DistanceUnitType } from '../../../src/utils/workoutCalculations';
+import { getDistanceUnitCode } from '../../../utils/distanceUnit';
 
 const iconForWorkout = (workout: CurrentWorkout): WorkoutDetail['iconName'] => {
   const label = `${workout.workout_type} ${workout.title}`.toLowerCase();
@@ -28,12 +30,12 @@ const iconForWorkout = (workout: CurrentWorkout): WorkoutDetail['iconName'] => {
 };
 const formatDuration = (seconds: number | null) => seconds == null ? '' : `${Math.round(seconds / 60)} min`;
 const formatDistance = (metres: number | null) => metres == null ? '' : formatDistanceMeters(metres);
-const formatSegment = (segment: CurrentWorkout['segments'][number]) => [
+const formatSegment = (segment: CurrentWorkout['segments'][number], distanceUnit: DistanceUnitType) => [
   segment.segment_type,
   segment.repeats > 1 ? `${segment.repeats}×` : '',
   segment.rep_distance != null ? formatDistanceMeters(segment.rep_distance) : '',
   segment.duration != null ? formatDuration(segment.duration) : '',
-  segment.target_pace ? `${segment.target_pace} ${segment.pace_unit}`.trim() : '',
+  formatPaceForUnit(segment.target_pace, segment.pace_unit, distanceUnit),
   segment.rest_duration != null ? `rest ${formatDuration(segment.rest_duration)}` : '',
   segment.notes,
 ].filter(Boolean).join(' · ');
@@ -92,7 +94,8 @@ const completeWeek = (week: { week_number: number; workouts: CurrentWorkout[] },
 const toWorkoutDetail = (
   workout: CurrentWorkout,
   benchmarkAssignments: Record<string, PlanBenchmarkAssignment> = {},
-  dbPlanWorkouts: UserWorkoutResponse[] = []
+  dbPlanWorkouts: UserWorkoutResponse[] = [],
+  distanceUnit: DistanceUnitType = 'km'
 ): WorkoutDetail => {
   const isRest = `${workout.workout_type} ${workout.title}`.toLowerCase().includes('rest');
   const date = workout.workout_date ? new Date(`${workout.workout_date}T00:00:00`) : null;
@@ -128,6 +131,58 @@ const toWorkoutDetail = (
     ? Boolean(dbMatch.is_benchmark)
     : Boolean(workout.is_benchmark);
   const workoutDbId = dbMatch?.id || (workout as any).id || (workout as any).workout_id || assignment?.workoutDbId;
+  const warmupMeters = workout.warmup ?? dbMatch?.warmup ?? null;
+  const cooldownMeters = workout.cooldown ?? dbMatch?.cooldown ?? null;
+  const warmupCooldownPace = [
+    workout.warmup_cooldown_pace,
+    dbMatch?.warmup_cooldown_pace,
+  ].find((pace) => typeof pace === 'string' && pace.trim().length > 0) || null;
+  const warmupCooldownPaceUnit = dbMatch?.pace_unit || workout.pace_unit;
+  const normalizedSegments = workout.segments.map((segment) => {
+    const dbSegment = dbMatch?.segments?.find((candidate) =>
+      candidate.segment_order === segment.segment_order
+      && candidate.segment_type.toLowerCase() === segment.segment_type.toLowerCase()
+    ) || dbMatch?.segments?.find((candidate) =>
+      candidate.segment_type.toLowerCase() === segment.segment_type.toLowerCase()
+    );
+    return {
+      ...segment,
+      rep_distance: segment.rep_distance ?? dbSegment?.rep_distance ?? dbSegment?.distance ?? null,
+      target_pace: segment.target_pace || segment.pace || dbSegment?.target_pace || dbSegment?.pace || null,
+      pace_unit: segment.pace_unit || dbSegment?.pace_unit || dbMatch?.pace_unit || workout.pace_unit,
+    };
+  });
+  const applyWarmupCooldownValues = (type: 'warmup' | 'cooldown', distanceMeters: number | null) => {
+    const index = normalizedSegments.findIndex((segment) => segment.segment_type.toLowerCase().includes(type));
+    if (index >= 0) {
+      const segment = normalizedSegments[index];
+      normalizedSegments[index] = {
+        ...segment,
+        rep_distance: segment.rep_distance ?? distanceMeters,
+        target_pace: segment.target_pace || warmupCooldownPace,
+        pace_unit: segment.pace_unit || warmupCooldownPaceUnit,
+      };
+      return;
+    }
+    if (distanceMeters == null && !warmupCooldownPace) return;
+    const newSegment: CurrentWorkout['segments'][number] = {
+      segment_order: type === 'warmup' ? 0 : normalizedSegments.length + 1,
+      segment_type: type === 'warmup' ? 'Warmup' : 'Cooldown',
+      repeats: 1,
+      rep_distance: distanceMeters,
+      duration: null,
+      target_pace: warmupCooldownPace,
+      pace_unit: warmupCooldownPaceUnit,
+      rest_duration: null,
+      notes: '',
+    };
+    if (type === 'warmup') normalizedSegments.unshift(newSegment);
+    else normalizedSegments.push(newSegment);
+  };
+  applyWarmupCooldownValues('warmup', warmupMeters);
+  applyWarmupCooldownValues('cooldown', cooldownMeters);
+  const warmUpPace = formatPaceForUnit(warmupCooldownPace, warmupCooldownPaceUnit, distanceUnit);
+  const coolDownPace = formatPaceForUnit(warmupCooldownPace, warmupCooldownPaceUnit, distanceUnit);
 
   return {
     id: workoutId,
@@ -148,16 +203,16 @@ const toWorkoutDetail = (
     customWorkoutId: assignment?.customWorkoutId,
     description: workout.notes,
     instructions: '',
-    warmUp: formatDistance(workout.warmup),
-    steps: workout.segments.map(formatSegment).filter(Boolean),
-    coolDown: formatDistance(workout.cooldown),
+    warmUp: [formatDistance(warmupMeters), warmUpPace ? `@ ${warmUpPace}` : ''].filter(Boolean).join(' · '),
+    steps: normalizedSegments.map((segment) => formatSegment(segment, distanceUnit)).filter(Boolean),
+    coolDown: [formatDistance(cooldownMeters), coolDownPace ? `@ ${coolDownPace}` : ''].filter(Boolean).join(' · '),
     estimatedDuration: formatDuration(workout.duration),
     estimatedCalories: '',
     targetPace: workout.target_pace ? `${workout.target_pace} ${workout.pace_unit}`.trim() : '',
     heartRateZone: workout.zone,
     distance: formatDistance(workout.distance),
     notes: workout.notes,
-    segments: workout.segments.map((segment) => ({
+    segments: normalizedSegments.map((segment) => ({
       order: segment.segment_order,
       type: segment.segment_type,
       repeats: segment.repeats,
@@ -174,6 +229,7 @@ export default function CalendarScreen() {
   const { colors, isDark } = useTheme();
   const reduceMotion = useReducedMotion();
   const { user } = useAuth();
+  const distanceUnit: DistanceUnitType = getDistanceUnitCode(user?.profile?.distance_unit) === 'mile' ? 'mi' : 'km';
   const { workoutPlan, workoutPlanError, isWorkoutPlanLoading, fetchWorkoutPlan } = useQuestionnaire();
   const [selectedWeekIndex, setSelectedWeekIndex] = useState(0);
   const [selectedWorkout, setSelectedWorkout] = useState<WorkoutDetail | null>(null);
@@ -212,7 +268,9 @@ export default function CalendarScreen() {
     ]).start();
   }, [reduceMotion, selectedWeekIndex, weekHeaderOpacity, weekHeaderTranslateY]);
   useEffect(() => {
-    fetchWorkoutPlan();
+    // Refresh the current-plan endpoint so recently added serializer fields
+    // aren't hidden by cached plan data.
+    fetchWorkoutPlan(true);
     PlanBenchmarkStore.getAssignments().then(setBenchmarkAssignments);
     const unsub = PlanBenchmarkStore.subscribe(setBenchmarkAssignments);
 
@@ -277,9 +335,9 @@ export default function CalendarScreen() {
       const completedWorkouts = completeWeek(week, workoutPlan.start_date);
       const dates = completedWorkouts.map((workout) => workout.workout_date);
       const range = `${new Date(`${dates[0]}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${new Date(`${dates[dates.length - 1]}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-      return { id: String(week.week_number), label: `Week ${week.week_number} of ${workoutPlan.weeks.length}`, dateRange: range, statusText: '', workouts: completedWorkouts.map((w) => toWorkoutDetail(w, benchmarkAssignments, dbPlanWorkouts)) };
+      return { id: String(week.week_number), label: `Week ${week.week_number} of ${workoutPlan.weeks.length}`, dateRange: range, statusText: '', workouts: completedWorkouts.map((w) => toWorkoutDetail(w, benchmarkAssignments, dbPlanWorkouts, distanceUnit)) };
     }) };
-  }, [workoutPlan, benchmarkAssignments, dbPlanWorkouts]);
+  }, [workoutPlan, benchmarkAssignments, dbPlanWorkouts, distanceUnit]);
   const selectedWeek = plan?.weeks[selectedWeekIndex];
   const changeWeek = (direction: -1 | 1) => {
     const nextIndex = Math.max(0, Math.min((plan?.weeks.length ?? 1) - 1, selectedWeekIndex + direction));

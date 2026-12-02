@@ -1,4 +1,5 @@
 import { Feather, Ionicons } from '@expo/vector-icons';
+import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -30,6 +31,7 @@ import { RunningLoader } from '../../components/common/RunningLoader';
 import MotionEntrance from '../../components/MotionEntrance';
 import { useQuestionnaire } from '../../contexts/QuestionnaireContext';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useAuth } from '../../service/auth';
 import { customWorkoutAPI, type UserWorkoutResponse } from '../../service/customWorkout';
 import { workoutPlanAPI } from '../../service/api';
 import { type CurrentWorkout } from '../../service/workoutPlan';
@@ -48,7 +50,6 @@ import {
     formatKm,
     formatPaceMinutes,
     formatTimeHoursMins,
-    getAvailableYears,
     getMonthName,
     normalizeActivities,
     PeriodFilter,
@@ -140,6 +141,46 @@ interface AnimatedStatsBarProps {
   onPress: (pointKey: string) => void;
 }
 
+function StatsRecordList({
+  rows,
+  loading,
+  activityType,
+  onPress,
+  styles,
+}: {
+  rows: StatsRecord[];
+  loading: boolean;
+  activityType: 'RUN' | 'WALK';
+  onPress: (id: string | number) => void;
+  styles: ReturnType<typeof getThemeStyles>;
+}) {
+  if (rows.length === 0) {
+    return (
+      <Text style={styles.recordEmptyText}>
+        {loading && activityType === 'RUN'
+          ? 'Calculating fastest distances…'
+          : `No qualifying ${activityType.toLowerCase()} activities in this period.`}
+      </Text>
+    );
+  }
+
+  return (
+    <View>
+      {rows.map((row) => (
+        <TouchableOpacity key={`${row.title}-${row.activityId}`} style={styles.recordRow} onPress={() => onPress(row.activityId)} activeOpacity={0.75}>
+          <Feather name={row.icon as any} size={18} color="#30D158" />
+          <View style={{ flex: 1, marginLeft: 12 }}>
+            <Text style={styles.benchmarkTitle}>{row.title}</Text>
+            <Text style={styles.benchmarkSubtitle}>{row.date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</Text>
+          </View>
+          <Text style={styles.bestValue}>{row.value}</Text>
+          <Feather name="chevron-right" size={18} color="#8E8E93" />
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+}
+
 function AnimatedStatsBar({
   styles,
   pointKey,
@@ -211,8 +252,141 @@ function AnimatedStatsBar({
   );
 }
 
+const FASTEST_DISTANCE_TARGETS = [
+  { title: 'Fastest 1K', meters: 1000 },
+  { title: 'Fastest 1 Mile', meters: 1609.344 },
+  { title: 'Fastest 5K', meters: 5000 },
+  { title: 'Fastest 10K', meters: 10000 },
+  { title: 'Fastest Half Marathon', meters: 21097.5 },
+  { title: 'Fastest Full Marathon', meters: 42195 },
+];
+
+type StatsRecord = { title: string; value: string; icon: string; activityId: string | number; date: Date };
+
+const getFastestRouteTime = (activity: BackendActivity, targetMeters: number): number | null => {
+  const points = activity.route?.points ?? activity.route?.gps_points ?? activity.gps_points ?? activity.points ?? [];
+  let samples: Array<{ distance: number; time: number }> = [];
+  const tracks: Array<Array<{ distance: number; time: number }>> = [];
+  let distance = 0;
+  let previous: { latitude: number; longitude: number; timestamp: number } | null = null;
+  const earthRadiusMeters = 6371000;
+  const flush = () => {
+    if (samples.length > 1) tracks.push(samples);
+    samples = [];
+    distance = 0;
+    previous = null;
+  };
+
+  for (const point of points) {
+    const time = point.timestamp ? Date.parse(point.timestamp) / 1000 : Number.NaN;
+    const valid = !point.is_paused && !point.is_extra_distance
+      && Number.isFinite(point.latitude) && Math.abs(point.latitude) <= 90
+      && Number.isFinite(point.longitude) && Math.abs(point.longitude) <= 180
+      && Number.isFinite(time)
+      && (point.accuracy == null || (point.accuracy >= 0 && point.accuracy <= 50));
+    if (!valid) { flush(); continue; }
+    if (previous) {
+      const delta = time - previous.timestamp;
+      const lat1 = previous.latitude * Math.PI / 180;
+      const lat2 = point.latitude * Math.PI / 180;
+      const dLat = lat2 - lat1;
+      const dLon = (point.longitude - previous.longitude) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+      const meters = earthRadiusMeters * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      if (delta <= 0 || delta > 30 || !Number.isFinite(meters) || meters / delta > 12) {
+        flush();
+      } else {
+        distance += meters;
+      }
+    }
+    samples.push({ distance, time });
+    previous = { latitude: point.latitude, longitude: point.longitude, timestamp: time };
+  }
+  flush();
+
+  let best = Number.POSITIVE_INFINITY;
+  for (const track of tracks) {
+    let end = 1;
+    for (let start = 0; start < track.length; start += 1) {
+      const target = track[start].distance + targetMeters;
+      if (target > track[track.length - 1].distance) break;
+      end = Math.max(end, start + 1);
+      while (end < track.length && track[end].distance < target) end += 1;
+      if (end >= track.length) break;
+      const left = track[end - 1];
+      const right = track[end];
+      const span = right.distance - left.distance;
+      if (span <= 0) continue;
+      const crossingTime = left.time + ((target - left.distance) / span) * (right.time - left.time);
+      const elapsed = crossingTime - track[start].time;
+      if (elapsed > 0) best = Math.min(best, elapsed);
+    }
+
+    let start = 0;
+    for (end = 0; end < track.length; end += 1) {
+      const target = track[end].distance - targetMeters;
+      if (target < 0) continue;
+      while (start + 1 < end && track[start + 1].distance <= target) start += 1;
+      if (start + 1 >= track.length) continue;
+      const left = track[start];
+      const right = track[start + 1];
+      const span = right.distance - left.distance;
+      if (span <= 0) continue;
+      const crossingTime = left.time + ((target - left.distance) / span) * (right.time - left.time);
+      const elapsed = track[end].time - crossingTime;
+      if (elapsed > 0) best = Math.min(best, elapsed);
+    }
+  }
+  return Number.isFinite(best) ? best : null;
+};
+
+const buildStatsRecords = (items: BackendActivity[], activityType: 'RUN' | 'WALK'): StatsRecord[] => {
+  const records = items.filter((item) => String(item.activity_type).toUpperCase() === activityType);
+  const rows: StatsRecord[] = [];
+  const addBest = (title: string, icon: string, valueFor: (item: BackendActivity) => number, format: (value: number) => string) => {
+    const candidate = records.reduce<BackendActivity | null>((best, item) => {
+      const value = valueFor(item);
+      return value > 0 && (!best || value > valueFor(best)) ? item : best;
+    }, null);
+    if (candidate) rows.push({
+      title,
+      value: format(valueFor(candidate)),
+      icon,
+      activityId: candidate.id,
+      date: new Date(candidate.start_time),
+    });
+  };
+  addBest(activityType === 'RUN' ? 'Longest Run' : 'Longest Walk', 'navigation', (item) => Number(item.distance || 0), (value) => formatKm(value / 1000));
+  addBest('Longest Time', 'clock', (item) => Number(item.elapsed_time || item.moving_time || 0), (value) => {
+    const seconds = Math.round(value);
+    return `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  });
+  if (activityType === 'RUN') {
+    FASTEST_DISTANCE_TARGETS.forEach((target) => {
+      let fastest: { activity: BackendActivity; seconds: number } | null = null;
+      records.forEach((item) => {
+        const seconds = getFastestRouteTime(item, target.meters);
+        if (seconds && (!fastest || seconds < fastest.seconds)) fastest = { activity: item, seconds };
+      });
+      if (fastest) {
+        const best = fastest as { activity: BackendActivity; seconds: number };
+        const seconds = Math.ceil(best.seconds);
+        rows.push({
+          title: target.title,
+          value: `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`,
+          icon: 'zap',
+          activityId: best.activity.id,
+          date: new Date(best.activity.start_time),
+        });
+      }
+    });
+  }
+  return rows;
+};
+
 export default function StatsScreen() {
   const { workoutPlan, fetchWorkoutPlan } = useQuestionnaire();
+  const { user } = useAuth();
   const [customWorkouts, setCustomWorkouts] = useState<UserWorkoutResponse[]>([]);
   const [benchmarkIds, setBenchmarkIds] = useState<number[]>([]);
   const [planBenchmarks, setPlanBenchmarks] = useState<PlanBenchmarkAssignment[]>([]);
@@ -237,8 +411,15 @@ export default function StatsScreen() {
   const styles = getThemeStyles(isDark);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [period, setPeriod] = useState<PeriodFilter>('month');
+  const [period, setPeriod] = useState<PeriodFilter>('week');
+  const [statsView, setStatsView] = useState<'record' | 'stats'>('stats');
+  const [recordType, setRecordType] = useState<'RUN' | 'WALK'>('RUN');
   const [activities, setActivities] = useState<UnifiedActivity[]>([]);
+  const [backendActivities, setBackendActivities] = useState<BackendActivity[]>([]);
+  const [recordActivityData, setRecordActivityData] = useState<Record<string, BackendActivity>>({});
+  const [isCalculatingRecords, setIsCalculatingRecords] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const requestedRouteIds = useMemo(() => new Set<string>(), []);
   const [selectedPointKey, setSelectedPointKey] = useState<string | null>(null);
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
@@ -268,13 +449,28 @@ export default function StatsScreen() {
       }
 
       try {
-        const freshList = await activityAPI.listAll(1000);
-        if (freshList && freshList.length > 0) {
-          backendList = freshList;
+        const freshList: BackendActivity[] = [];
+        let cursor: string | null = null;
+        let hasMore = true;
+        let pages = 0;
+        do {
+          const previousCursor = cursor;
+          const page = await activityAPI.listPage(cursor, 1000);
+          if (page.activities.length === 0) break;
+          freshList.push(...page.activities);
+          cursor = page.nextCursor;
+          hasMore = page.hasMore && Boolean(cursor) && cursor !== previousCursor;
+          pages += 1;
+        } while (hasMore && pages < 100);
+        if (freshList.length > 0 || pages > 0) {
+          backendList = Array.from(new Map(freshList.map((activity) => [String(activity.id), activity])).values());
+          setHistoryError(null);
         }
       } catch (err) {
+        setHistoryError('Unable to refresh workout history. Showing available saved activities.');
         console.warn('Could not fetch backend activities for stats:', err);
       }
+      setBackendActivities(backendList);
 
       const localList = ActivityStore.list();
 
@@ -516,6 +712,109 @@ export default function StatsScreen() {
     return monday;
   }, [selectedWeekDate]);
 
+  useEffect(() => {
+    if (statsView !== 'record' || backendActivities.length === 0) return;
+    const candidates = backendActivities.filter((activity) => (
+      String(activity.activity_type).toUpperCase() === 'RUN'
+      && Number(activity.distance) >= FASTEST_DISTANCE_TARGETS[0].meters
+      && !(activity.route?.points?.length || activity.route?.gps_points?.length || activity.gps_points?.length || activity.points?.length)
+    ));
+    const pending = candidates.filter((activity) => {
+      const id = String(activity.id);
+      if (requestedRouteIds.has(id)) return false;
+      requestedRouteIds.add(id);
+      return true;
+    });
+    if (pending.length === 0) return;
+    let cancelled = false;
+    setIsCalculatingRecords(true);
+    const loaded: Record<string, BackendActivity> = {};
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < pending.length) {
+        const activity = pending[cursor++];
+        try {
+          loaded[String(activity.id)] = await activityAPI.get(activity.id);
+        } catch {
+          requestedRouteIds.delete(String(activity.id));
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker)).then(() => {
+      if (!cancelled) setRecordActivityData((previous) => ({ ...previous, ...loaded }));
+      setIsCalculatingRecords(false);
+    });
+    return () => { cancelled = true; };
+  }, [backendActivities, requestedRouteIds, statsView]);
+
+  const recordActivities = useMemo(() => backendActivities.map((activity) => (
+    recordActivityData[String(activity.id)]
+      ? { ...activity, ...recordActivityData[String(activity.id)] }
+      : activity
+  )), [backendActivities, recordActivityData]);
+  const periodRecordActivities = useMemo(() => {
+    if (period === 'all') return recordActivities;
+    let start: Date;
+    let end: Date;
+    if (period === 'week') {
+      start = selectedWeekMonday;
+      end = new Date(selectedWeekMonday.getTime() + 7 * 86400000);
+    } else if (period === 'month') {
+      start = new Date(selectedYear, selectedMonth, 1);
+      end = new Date(selectedYear, selectedMonth + 1, 1);
+    } else {
+      start = new Date(selectedYear, 0, 1);
+      end = new Date(selectedYear + 1, 0, 1);
+    }
+    return recordActivities.filter((activity) => {
+      const date = new Date(activity.start_time);
+      return Number.isFinite(date.getTime()) && date >= start && date < end;
+    });
+  }, [period, recordActivities, selectedMonth, selectedWeekMonday, selectedYear]);
+  const selectedPeriodBenchmarkCount = useMemo(() => {
+    if (period === 'all') return totalBenchmarksCount;
+    let start: Date;
+    let end: Date;
+    if (period === 'week') {
+      start = selectedWeekMonday;
+      end = new Date(selectedWeekMonday.getTime() + 7 * 86400000);
+    } else if (period === 'month') {
+      start = new Date(selectedYear, selectedMonth, 1);
+      end = new Date(selectedYear, selectedMonth + 1, 1);
+    } else {
+      start = new Date(selectedYear, 0, 1);
+      end = new Date(selectedYear + 1, 0, 1);
+    }
+    if (hasActivePlan) {
+      return activePlanBenchmarks.filter((item) => {
+        if (!item.planWorkoutDate) return true;
+        const date = new Date(item.planWorkoutDate);
+        return date >= start && date < end;
+      }).length;
+    }
+    return benchmarkWorkouts.filter((workout) => {
+      if (!workout.workout_date) return true;
+      const date = new Date(workout.workout_date);
+      return date >= start && date < end;
+    }).length;
+  }, [activePlanBenchmarks, benchmarkWorkouts, hasActivePlan, period, selectedMonth, selectedWeekMonday, selectedYear, totalBenchmarksCount]);
+  const selectedPeriodPlanBenchmarks = useMemo(() => activePlanBenchmarks.filter((item) => {
+    if (period === 'all' || !item.planWorkoutDate) return true;
+    const date = new Date(item.planWorkoutDate);
+    if (period === 'week') return date >= selectedWeekMonday && date < new Date(selectedWeekMonday.getTime() + 7 * 86400000);
+    if (period === 'month') return date.getFullYear() === selectedYear && date.getMonth() === selectedMonth;
+    return date.getFullYear() === selectedYear;
+  }), [activePlanBenchmarks, period, selectedMonth, selectedWeekMonday, selectedYear]);
+  const selectedPeriodCustomBenchmarks = useMemo(() => benchmarkWorkouts.filter((item) => {
+    if (period === 'all' || !item.workout_date) return true;
+    const date = new Date(item.workout_date);
+    if (period === 'week') return date >= selectedWeekMonday && date < new Date(selectedWeekMonday.getTime() + 7 * 86400000);
+    if (period === 'month') return date.getFullYear() === selectedYear && date.getMonth() === selectedMonth;
+    return date.getFullYear() === selectedYear;
+  }), [benchmarkWorkouts, period, selectedMonth, selectedWeekMonday, selectedYear]);
+  const periodRecords = useMemo(() => buildStatsRecords(periodRecordActivities, recordType), [periodRecordActivities, recordType]);
+  const allTimeRecords = useMemo(() => buildStatsRecords(recordActivities, recordType), [recordActivities, recordType]);
+
   // Aggregate stats based on active period, year, month, and week
   const stats: AggregatedStats = useMemo(() => {
     const cached = periodStatsCache;
@@ -556,8 +855,19 @@ export default function StatsScreen() {
 
   // Available years from recorded activities
   const availableYears = useMemo(() => {
-    return getAvailableYears(activities);
-  }, [activities]);
+    const currentYear = new Date().getFullYear();
+    const activityYears = activities.map((activity) => activity.date.getFullYear());
+    const registeredAt = user?.created_at ? new Date(user.created_at) : null;
+    const registrationYear = registeredAt && Number.isFinite(registeredAt.getTime())
+      ? registeredAt.getFullYear()
+      : undefined;
+    const firstYear = Math.min(
+      currentYear,
+      ...activityYears,
+      ...(registrationYear === undefined ? [] : [registrationYear]),
+    );
+    return Array.from({ length: currentYear - firstYear + 1 }, (_, index) => currentYear - index);
+  }, [activities, user?.created_at]);
 
   // Stats for the selected calendar year (Summary List Card)
   const yearStats = useMemo(() => {
@@ -824,6 +1134,36 @@ export default function StatsScreen() {
     setSelectedPointKey(null);
   };
 
+  const openPeriodDatePicker = () => {
+    if (period === 'year' || period === 'all') {
+      setShowYearModal(true);
+      return;
+    }
+    const value = period === 'week' ? selectedWeekDate : new Date(selectedYear, selectedMonth, 1);
+    const earliestActivityDate = activities.reduce<Date | null>((earliest, activity) => (
+      !earliest || activity.date < earliest ? activity.date : earliest
+    ), null) ?? value;
+    DateTimePickerAndroid.open({
+      value,
+      mode: 'date',
+      display: 'default',
+      maximumDate: new Date(),
+      minimumDate: earliestActivityDate,
+      onChange: (event, date) => {
+        if (event.type !== 'set' || !date) return;
+        if (period === 'week') {
+          setSelectedWeekDate(date);
+          setSelectedYear(date.getFullYear());
+          setSelectedMonth(date.getMonth());
+        } else {
+          setSelectedYear(date.getFullYear());
+          setSelectedMonth(date.getMonth());
+        }
+        setSelectedPointKey(null);
+      },
+    });
+  };
+
   if (loading && activities.length === 0) {
     return (
       <SafeAreaView style={[styles.safeArea, { alignItems: 'center', justifyContent: 'center' }]} edges={['top', 'left', 'right']}>
@@ -843,11 +1183,7 @@ export default function StatsScreen() {
         <View>
           <Text style={styles.headerTitle}>Statistics</Text>
           <Text style={styles.headerSubtitle}>
-            {isDark
-              ? activities.length > 0
-                ? `${activities.length} ${activities.length === 1 ? 'workout' : 'workouts'} recorded in history`
-                : 'Track your running performance'
-              : 'Track your running'}
+            Track your progress
           </Text>
         </View>
 
@@ -878,19 +1214,37 @@ export default function StatsScreen() {
           />
         }
       >
-        {/* 1. Year Selector Pill */}
-        <TouchableOpacity
+        {/* Reporting period */}
+        <MotionEntrance delay={40}>
+        <View style={styles.periodTabsContainer}>
+          {periodLabels.map((tab) => (
+            <AnimatedPeriodTab key={tab.id} styles={styles} label={tab.label} active={period === tab.id}
+              reduceMotion={reduceMotion} onPress={() => handlePeriodChange(tab.id)} />
+          ))}
+        </View>
+        </MotionEntrance>
+
+        {period !== 'all' && <TouchableOpacity
           style={styles.yearPill}
-          onPress={() => setShowYearModal(true)}
+          onPress={openPeriodDatePicker}
           activeOpacity={0.8}
-          accessibilityLabel={`Select Year, currently ${selectedYear}`}
+          accessibilityLabel={period === 'week' ? 'Select week' : period === 'month' ? 'Select month' : `Select year, currently ${selectedYear}`}
         >
-          <Text style={styles.yearPillLabel}>Year</Text>
+          <View>
+            <Text style={styles.yearPillLabel}>{period === 'week' ? 'Select week' : period === 'month' ? 'Select month' : 'Select year'}</Text>
+            {period === 'week' && <Text style={styles.weekRangeText}>{`${selectedWeekMonday.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${new Date(selectedWeekMonday.getTime() + 6 * 86400000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`}</Text>}
+          </View>
           <View style={styles.yearPillValueRow}>
-            <Text style={styles.yearPillValue}>{selectedYear}</Text>
+            <Text style={styles.yearPillValue}>{period === 'week'
+              ? selectedWeekDate.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+              : period === 'month'
+                ? new Date(selectedYear, selectedMonth, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+                : selectedYear}</Text>
             <Feather name="chevron-down" size={16} color="#8E8E93" style={{ marginLeft: 6 }} />
           </View>
-        </TouchableOpacity>
+        </TouchableOpacity>}
+        {historyError && <Text style={styles.historyErrorText}>{historyError}</Text>}
+        {loading && <Text style={styles.loadingHistoryText}>Loading activities…</Text>}
 
         {/* 2. Benchmark Workouts Card */}
         <TouchableOpacity
@@ -910,7 +1264,7 @@ export default function StatsScreen() {
             </View>
             <View style={styles.benchmarkTextCol}>
               <Text style={styles.benchmarkTitle}>Benchmark workouts</Text>
-              <Text style={styles.benchmarkSubtitle}>{totalBenchmarksCount} saved</Text>
+              <Text style={styles.benchmarkSubtitle}>{selectedPeriodBenchmarkCount} saved</Text>
             </View>
           </View>
           <Feather name="chevron-right" size={20} color="#8E8E93" />
@@ -918,30 +1272,20 @@ export default function StatsScreen() {
 
 
 
+        <View style={styles.viewToggle}>
+          {(['record', 'stats'] as const).map((view) => (
+            <TouchableOpacity key={view} onPress={() => setStatsView(view)} style={[styles.viewToggleItem, statsView === view && styles.viewToggleActive]}>
+              <Text style={[styles.viewToggleText, statsView === view && styles.viewToggleTextActive]}>{view === 'record' ? 'Record' : 'Stats'}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {statsView === 'stats' ? <>
         {/* Section Header: Trends & Detailed Visualizations */}
         <MotionEntrance delay={70}>
           <View style={styles.sectionHeaderRow}>
             <Text style={styles.sectionTitle}>Performance Trends & Charts</Text>
           </View>
-        </MotionEntrance>
-
-        {/* Period Selector Tabs */}
-        <MotionEntrance delay={115}>
-        <View style={styles.periodTabsContainer}>
-          {periodLabels.map((tab) => {
-            const active = period === tab.id;
-            return (
-              <AnimatedPeriodTab
-                key={tab.id}
-                styles={styles}
-                label={tab.label}
-                active={active}
-                reduceMotion={reduceMotion}
-                onPress={() => handlePeriodChange(tab.id)}
-              />
-            );
-          })}
-        </View>
         </MotionEntrance>
 
         {/* Sub-Navigation Bar for Week / Month / Year navigation & drill up */}
@@ -1170,73 +1514,6 @@ export default function StatsScreen() {
           </MotionEntrance>
         )}
 
-        {/* Personal Bests & Milestones */}
-        <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionTitle}>All-Time Personal Records</Text>
-        </View>
-
-        <View style={styles.bestsGrid}>
-          {/* Longest Distance */}
-          <View style={styles.bestItemCard}>
-            <View style={styles.bestIconBadge}>
-              <Text style={{ fontSize: 16 }}>🥇</Text>
-            </View>
-            <View style={styles.bestContent}>
-              <Text style={styles.bestTitle}>Longest Run</Text>
-              <Text style={styles.bestValue}>
-                {stats.personalBests.longestDistanceKm > 0
-                  ? formatKm(stats.personalBests.longestDistanceKm)
-                  : '--'}
-              </Text>
-            </View>
-          </View>
-
-          {/* Fastest Pace */}
-          <View style={styles.bestItemCard}>
-            <View style={styles.bestIconBadge}>
-              <Text style={{ fontSize: 16 }}>⚡</Text>
-            </View>
-            <View style={styles.bestContent}>
-              <Text style={styles.bestTitle}>Fastest Pace</Text>
-              <Text style={styles.bestValue}>
-                {stats.personalBests.fastestPaceSeconds > 0
-                  ? formatPaceMinutes(stats.personalBests.fastestPaceSeconds)
-                  : '--'}
-              </Text>
-            </View>
-          </View>
-
-          {/* Longest Duration */}
-          <View style={styles.bestItemCard}>
-            <View style={styles.bestIconBadge}>
-              <Text style={{ fontSize: 16 }}>⏳</Text>
-            </View>
-            <View style={styles.bestContent}>
-              <Text style={styles.bestTitle}>Longest Time</Text>
-              <Text style={styles.bestValue}>
-                {stats.personalBests.longestDurationSeconds > 0
-                  ? formatTimeHoursMins(stats.personalBests.longestDurationSeconds)
-                  : '--'}
-              </Text>
-            </View>
-          </View>
-
-          {/* Max Calories */}
-          <View style={styles.bestItemCard}>
-            <View style={styles.bestIconBadge}>
-              <Text style={{ fontSize: 16 }}>🔥</Text>
-            </View>
-            <View style={styles.bestContent}>
-              <Text style={styles.bestTitle}>Max Burn</Text>
-              <Text style={styles.bestValue}>
-                {stats.personalBests.maxCalories > 0
-                  ? `${stats.personalBests.maxCalories} kcal`
-                  : '--'}
-              </Text>
-            </View>
-          </View>
-        </View>
-
         {/* Empty State */}
         {activities.length === 0 && !loading && (
           <View style={styles.emptyStateCard}>
@@ -1245,7 +1522,7 @@ export default function StatsScreen() {
             </View>
             <Text style={styles.emptyStateTitle}>Start Your Running Journey</Text>
             <Text style={styles.emptyStateSubtext}>
-              Once you start recording workouts or outdoor runs, detailed pace trends, weekly graphs, and personal bests will automatically appear here.
+              Once you start recording workouts or outdoor runs, detailed pace trends and weekly graphs will appear here. Personal records are available in the Record tab.
             </Text>
             <TouchableOpacity
               style={styles.emptyStateButton}
@@ -1257,6 +1534,29 @@ export default function StatsScreen() {
             </TouchableOpacity>
           </View>
         )}
+        </> : <>
+          <View style={styles.recordTypeToggle}>
+            {(['RUN', 'WALK'] as const).map((type) => (
+              <TouchableOpacity key={type} onPress={() => setRecordType(type)} style={[styles.recordTypeItem, recordType === type && styles.recordTypeActive]}>
+                <Text style={[styles.recordTypeText, recordType === type && styles.recordTypeTextActive]}>{type === 'RUN' ? 'Run' : 'Walk'}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {period !== 'all' && <>
+            <Text style={styles.sectionTitle}>{`${period === 'week' ? 'Week' : period === 'month' ? 'Month' : 'Year'} ${recordType === 'RUN' ? 'Run' : 'Walk'} Personal Bests`}</Text>
+            <Text style={styles.recordDateText}>{period === 'week'
+              ? `${selectedWeekMonday.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} – ${new Date(selectedWeekMonday.getTime() + 6 * 86400000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+              : period === 'month'
+                ? `${new Date(selectedYear, selectedMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}`
+                : String(selectedYear)}</Text>
+            <StatsRecordList rows={periodRecords} loading={isCalculatingRecords} activityType={recordType} onPress={(id) => router.push({ pathname: '/(app)/activity/[id]', params: { id: String(id) } })} styles={styles} />
+          </>}
+          <Text style={[styles.sectionTitle, { marginTop: 20 }]}>{`All-Time ${recordType === 'RUN' ? 'Run' : 'Walk'} Personal Records`}</Text>
+          <StatsRecordList rows={allTimeRecords} loading={isCalculatingRecords} activityType={recordType} onPress={(id) => router.push({ pathname: '/(app)/activity/[id]', params: { id: String(id) } })} styles={styles} />
+          <Text style={styles.recordFootnote}>{recordType === 'RUN'
+            ? 'Fastest distances use recorded GPS timestamps. Activities without enough continuous route data are omitted. Longest Time uses elapsed time.'
+            : 'Longest Time uses elapsed time.'}</Text>
+        </>}
 
         {/* Bottom padding for floating navigation */}
         <View style={{ height: 110 }} />
@@ -1338,15 +1638,15 @@ export default function StatsScreen() {
             >
               {hasActivePlan ? (
                 // PLANNED WORKOUT USER: Only show Training Plan Benchmarks (custom workouts option suppressed)
-                activePlanBenchmarks.length > 0 ? (
+                selectedPeriodPlanBenchmarks.length > 0 ? (
                   <View style={{ marginBottom: 16 }}>
                     <View style={styles.benchmarkSectionHeader}>
                       <BenchmarkBadgeIcon size={14} color="#30D158" />
                       <Text style={styles.benchmarkSectionTitle}>
-                        TRAINING PLAN BENCHMARKS ({activePlanBenchmarks.length})
+                        TRAINING PLAN BENCHMARKS ({selectedPeriodPlanBenchmarks.length})
                       </Text>
                     </View>
-                    {activePlanBenchmarks.map((pb, idx) => {
+                    {selectedPeriodPlanBenchmarks.map((pb, idx) => {
                       const isStarting = startingPlanKey === pb.workoutKey;
                       const metaParts = [
                         pb.planWorkoutDay || pb.planWorkoutDate,
@@ -1354,7 +1654,7 @@ export default function StatsScreen() {
                         pb.planWorkoutPace ? `@ ${pb.planWorkoutPace}` : null,
                         pb.planWorkoutDuration,
                       ].filter(Boolean);
-                      const isLast = idx === activePlanBenchmarks.length - 1;
+                      const isLast = idx === selectedPeriodPlanBenchmarks.length - 1;
 
                       return (
                         <View
@@ -1422,15 +1722,15 @@ export default function StatsScreen() {
                 )
               ) : (
                 // UNPLAN USER: Only show Custom Workout Benchmarks (training plan option suppressed)
-                benchmarkWorkouts.length > 0 ? (
+                selectedPeriodCustomBenchmarks.length > 0 ? (
                   <View style={{ marginBottom: 16 }}>
                     <View style={styles.benchmarkSectionHeader}>
                       <BenchmarkBadgeIcon size={14} color="#30D158" />
                       <Text style={[styles.benchmarkSectionTitle, { color: '#30D158' }]}>
-                        CUSTOM WORKOUT BENCHMARKS ({benchmarkWorkouts.length})
+                        CUSTOM WORKOUT BENCHMARKS ({selectedPeriodCustomBenchmarks.length})
                       </Text>
                     </View>
-                    {benchmarkWorkouts.map((workout, idx) => {
+                    {selectedPeriodCustomBenchmarks.map((workout, idx) => {
                       const isStarting = startingWorkoutId === workout.id;
                       const metaParts = [
                         workout.workout_type,
@@ -1438,7 +1738,7 @@ export default function StatsScreen() {
                         workout.duration ? `${workout.duration} min` : null,
                         workout.target_pace ? `@ ${workout.target_pace}` : null,
                       ].filter(Boolean);
-                      const isLast = idx === benchmarkWorkouts.length - 1;
+                      const isLast = idx === selectedPeriodCustomBenchmarks.length - 1;
 
                       return (
                         <View
@@ -1602,6 +1902,49 @@ const baseStyles = StyleSheet.create({
     borderRadius: 16,
     padding: 4,
     marginBottom: 16,
+  },
+  weekRangeText: {
+    color: '#30D158',
+    fontSize: 12,
+    marginTop: 8,
+  },
+  historyErrorText: { color: '#FF6B6B', fontSize: 12, marginBottom: 8 },
+  loadingHistoryText: { color: '#8E8E93', fontSize: 12, marginBottom: 8 },
+  viewToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#1C1C1E',
+    borderRadius: 13,
+    padding: 3,
+    marginBottom: 16,
+  },
+  viewToggleItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  viewToggleActive: { backgroundColor: '#58B638' },
+  viewToggleText: { color: '#A8A8AD', fontSize: 13, fontWeight: '600' },
+  viewToggleTextActive: { color: '#071004', fontWeight: '700' },
+  recordTypeToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#27272B',
+    borderRadius: 14,
+    padding: 3,
+    marginBottom: 18,
+  },
+  recordTypeItem: { flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 11 },
+  recordTypeActive: { backgroundColor: '#626267' },
+  recordTypeText: { color: '#A8A8AD', fontSize: 12, fontWeight: '600' },
+  recordTypeTextActive: { color: '#FFFFFF' },
+  recordDateText: { color: '#8E8E93', fontSize: 11, marginTop: 10, marginBottom: 12 },
+  recordEmptyWrap: { minHeight: 95, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  recordEmptyText: { color: '#A8A8AD', fontSize: 13, textAlign: 'center' },
+  recordFootnote: { color: '#8E8E93', fontSize: 11, lineHeight: 16, marginTop: 12 },
+  recordRow: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: '#141416', borderRadius: 16,
+    paddingVertical: 13, paddingHorizontal: 14, marginTop: 10, borderWidth: 1, borderColor: '#242428',
   },
   periodTab: {
     flex: 1,
