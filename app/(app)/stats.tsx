@@ -2791,6 +2791,28 @@ const lightStyles = StyleSheet.create({
   headerSubtitle: {
     color: '#111111',
   },
+  viewToggle: {
+    backgroundColor: '#D7D8DA',
+  },
+  viewToggleText: {
+    color: '#55575B',
+  },
+  recordTypeToggle: {
+    backgroundColor: '#E9EAEC',
+  },
+  recordTypeActive: {
+    backgroundColor: '#DCFCE7',
+  },
+  recordTypeText: {
+    color: '#55575B',
+  },
+  recordTypeTextActive: {
+    color: '#166534',
+  },
+  recordRow: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E1E3E6',
+  },
   refreshBtn: {
     backgroundColor: '#E9EAEC',
     shadowColor: '#000000',
@@ -2854,8 +2876,8 @@ const lightStyles = StyleSheet.create({
     color: '#1F8E3B',
   },
   heroCard: {
-    backgroundColor: '#F1F2F4',
-    borderColor: '#D8DADD',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E1E3E6',
     shadowColor: '#000000',
     shadowOpacity: 0.05,
     shadowRadius: 8,
