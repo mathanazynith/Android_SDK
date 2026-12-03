@@ -313,7 +313,7 @@ export default function CustomWorkoutCards() {
       // Filter only custom workouts (is_custom !== false and plan == null)
       setRawWorkouts(list);
     } catch (err: any) {
-      console.error("[CustomWorkouts] Error fetching:", err);
+      console.warn("[CustomWorkouts] Error fetching:", err?.message || err);
     } finally {
       setLoading(false);
       setRefreshing(false);
