@@ -170,6 +170,31 @@ export function buildPlanFromUserWorkout(workout: UserWorkoutResponse): WorkoutE
   const sortedSegments = [...(workout.segments || [])].sort(
     (a, b) => a.segment_order - b.segment_order
   );
+  const hasWarmupSegment = sortedSegments.some((segment) => segment.segment_type.toLowerCase().includes('warmup'));
+  const hasCooldownSegment = sortedSegments.some((segment) => segment.segment_type.toLowerCase().includes('cooldown'));
+  const hasMainSegment = sortedSegments.some((segment) => (
+    !segment.segment_type.toLowerCase().includes('warmup')
+    && !segment.segment_type.toLowerCase().includes('cooldown')
+  ));
+  const warmupCooldownPace = workout.warmup_cooldown_pace || undefined;
+
+  const addStandaloneWarmupCooldown = (type: 'Warmup' | 'Cooldown', distance: number | null | undefined) => {
+    if (distance == null && !warmupCooldownPace) return;
+    steps.push({
+      id: `step-${stepIndex++}-${type.toLowerCase()}`,
+      title: type === 'Warmup' ? 'Warm Up' : 'Cool Down',
+      stepType: type,
+      setNumber: 1,
+      totalSets: 1,
+      targetType: distance != null && distance > 0 ? 'DISTANCE' : 'OPEN',
+      targetDistanceMeters: distance != null && distance > 0 ? distance : undefined,
+      targetPace: warmupCooldownPace,
+      unit: workout.distance_unit || 'km',
+      notes: '',
+    });
+  };
+
+  if (!hasWarmupSegment) addStandaloneWarmupCooldown('Warmup', workout.warmup);
 
   for (const seg of sortedSegments) {
     const totalSets = Math.max(1, seg.repeats || 1);
@@ -181,7 +206,13 @@ export function buildPlanFromUserWorkout(workout: UserWorkoutResponse): WorkoutE
       else if (u === "m") distMeters = Math.round(seg.display_distance);
       else distMeters = Math.round(seg.display_distance * 1000);
     }
-    const isDist = seg.input_type === "DISTANCE" && Boolean(distMeters && distMeters > 0);
+    const isWarmup = seg.segment_type.toLowerCase().includes('warmup');
+    const isCooldown = seg.segment_type.toLowerCase().includes('cooldown');
+    if (distMeters == null && isWarmup) distMeters = workout.warmup ?? undefined;
+    if (distMeters == null && isCooldown) distMeters = workout.cooldown ?? undefined;
+    const isDist = Boolean(distMeters && distMeters > 0) && (
+      seg.input_type === "DISTANCE" || ((isWarmup || isCooldown) && durSec === 0)
+    );
     const restSec = seg.rest_duration || 0;
     const hasRest = restSec > 0;
     const skipLastRest = seg.skip_last_rest ?? true;
@@ -205,7 +236,7 @@ export function buildPlanFromUserWorkout(workout: UserWorkoutResponse): WorkoutE
         targetType: isDist ? "DISTANCE" : durSec > 0 ? "DURATION" : "OPEN",
         targetDurationSeconds: durSec > 0 ? durSec : undefined,
         targetDistanceMeters: distMeters,
-        targetPace: seg.pace || seg.target_pace || undefined,
+        targetPace: seg.pace || seg.target_pace || ((isWarmup || isCooldown) ? warmupCooldownPace : undefined),
         unit: seg.distance_unit || "km",
         notes: seg.notes || "",
       });
@@ -226,11 +257,11 @@ export function buildPlanFromUserWorkout(workout: UserWorkoutResponse): WorkoutE
     }
   }
 
-  if (steps.length === 0) {
+  if (!hasMainSegment) {
     const distMeters = workout.distance ? workout.distance * 1000 : undefined;
     const durSec = workout.duration ? workout.duration * 60 : undefined;
     steps.push({
-      id: `step-1-run-${workout.id || 1}`,
+      id: `step-${stepIndex++}-run-${workout.id || 1}`,
       title: workout.title || "Running",
       stepType: "Run",
       setNumber: 1,
@@ -242,6 +273,8 @@ export function buildPlanFromUserWorkout(workout: UserWorkoutResponse): WorkoutE
       notes: workout.notes || "",
     });
   }
+
+  if (!hasCooldownSegment) addStandaloneWarmupCooldown('Cooldown', workout.cooldown);
 
   return steps;
 }

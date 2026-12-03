@@ -12,6 +12,7 @@ import {
   getTabLaunchOrigin,
 } from '../../components/navigation/dashboardLaunchTransition';
 import { ActiveRunProvider, useActiveRun } from '../../contexts/ActiveRunContext';
+import { useTheme } from '../../contexts/ThemeContext';
 
 const nestedStackRouteNames = new Set(['custom-workout']);
 
@@ -20,10 +21,13 @@ function AppLayoutContent() {
   const globalParams = useGlobalSearchParams();
   const hasDashboardLaunchOrigin = Boolean(getDashboardLaunchOrigin(globalParams));
   const selfProfileTab = globalParams.selfProfile === '1';
+  const currentPath = pathname.replace('/(app)', '');
+  const isProfileInfoPath = currentPath === '/profile/info' || currentPath === '/profile-info';
   const showBottomNav = isPrimaryTabPath(pathname)
-    || pathname.replace('/(app)', '') === '/profile/info'
+    || isProfileInfoPath
     || (pathname.includes('/runner/') && selfProfileTab);
   const activeRun = useActiveRun();
+  const { colors } = useTheme();
   const blurTargetRef = useRef<View | null>(null);
   const isIOS = Platform.OS === 'ios';
   const backNavigationPending = useRef(false);
@@ -38,11 +42,7 @@ function AppLayoutContent() {
     const handleBackPress = () => {
       if (backNavigationPending.current) return true;
 
-      if (pathname.replace('/(app)', '') === '/profile/info' && router.canGoBack()) {
-        backNavigationPending.current = true;
-        router.back();
-        return true;
-      }
+      if (isProfileInfoPath) return false;
 
       if (pathname.replace('/(app)', '') !== '/dashboard') {
         backNavigationPending.current = true;
@@ -63,7 +63,7 @@ function AppLayoutContent() {
 
     const backHandler = BackHandler.addEventListener('hardwareBackPress', handleBackPress);
     return () => backHandler.remove();
-  }, [hasDashboardLaunchOrigin, pathname, showBottomNav]);
+  }, [hasDashboardLaunchOrigin, isProfileInfoPath, pathname, showBottomNav]);
 
   const renderScreen = ({
     route,
@@ -78,7 +78,27 @@ function AppLayoutContent() {
     return (
       <TabZoomTransition
         key={route.key}
+        style={route.name === 'screens/map' && launchOrigin
+          ? { backgroundColor: colors.background }
+          : undefined}
         launchOrigin={launchOrigin}
+        opaqueTransition={route.name === 'screens/map'}
+        originDuration={
+          route.name === 'screens/map'
+            ? 580
+            : route.name === 'activity/[id]'
+              ? 520
+              : undefined
+        }
+        originCloseDuration={route.name === 'activity/[id]' ? 480 : undefined}
+        manualClose={
+          route.name === 'screens/notifications'
+          || route.name === 'profile-info'
+          || route.name === 'profile-edit'
+          || route.name === 'profile-subscription'
+          || route.name === 'dashboard-workout-details'
+          || route.name === 'activity/[id]'
+        }
         animate={Boolean(launchOrigin) || (route.name !== 'screens/map' && !nestedStackRouteNames.has(route.name))}
       >
         {children}
@@ -104,6 +124,15 @@ function AppLayoutContent() {
       <Stack.Screen name="plan-confirmation" options={{ headerShown: false, gestureEnabled: false }} />
       <Stack.Screen name="plan-recommendation" options={{ headerShown: false, gestureEnabled: false }} />
       <Stack.Screen name="training-plan" options={{ headerShown: false, animation: 'none' }} />
+      <Stack.Screen
+        name="dashboard-workout-details"
+        options={{
+          animation: 'none',
+          presentation: 'transparentModal',
+          contentStyle: { backgroundColor: 'transparent' },
+          gestureEnabled: false,
+        }}
+      />
       <Stack.Screen name="calendar" options={{ headerShown: false }} />
       <Stack.Screen name="activity/index" options={{ headerShown: false, animation: 'none' }} />
       <Stack.Screen name="profile" options={{ animation: 'none' }} />
@@ -117,13 +146,39 @@ function AppLayoutContent() {
     <View style={[styles.container, !showBottomNav && styles.subScreenContainer]}>
       <BlurTargetView ref={blurTargetRef} style={styles.blurTarget}>
         <Stack
-          screenOptions={{ headerShown: false, animation: 'none' }}
+          screenOptions={{
+            headerShown: false,
+            animation: 'none',
+            contentStyle: { backgroundColor: colors.background },
+          }}
           screenLayout={renderScreen}
         >
           <Stack.Screen name="dashboard" options={{ animation: 'none' }} />
           <Stack.Screen name="stats" options={{ animation: 'none' }} />
+          <Stack.Screen
+            name="screens/notifications"
+            options={{
+              presentation: 'transparentModal',
+              contentStyle: { backgroundColor: 'transparent' },
+              gestureEnabled: false,
+            }}
+          />
           <Stack.Screen name="screens/weather-details" />
-          <Stack.Screen name="screens/map" options={{ gestureEnabled: !activeRun?.active }} />
+          <Stack.Screen
+            name="screens/map"
+            options={({ route }) => {
+              const hasLaunchOrigin = Boolean(getDashboardLaunchOrigin(route.params));
+              return {
+                gestureEnabled: !activeRun?.active,
+                ...(hasLaunchOrigin
+                  ? {
+                      presentation: 'transparentModal' as const,
+                      contentStyle: { backgroundColor: 'transparent' },
+                    }
+                  : {}),
+              };
+            }}
+          />
           <Stack.Screen name="workout-recovery" options={{
             headerShown: false,
             presentation: 'formSheet',
@@ -144,7 +199,42 @@ function AppLayoutContent() {
           <Stack.Screen name="calendar" options={{ headerShown: false }} />
           <Stack.Screen name="activity/index" options={{ headerShown: false, animation: 'none' }} />
           <Stack.Screen name="profile" options={{ animation: 'none' }} />
-          <Stack.Screen name="activity/[id]" />
+          <Stack.Screen
+            name="profile-info"
+            options={{
+              animation: 'none',
+              presentation: 'transparentModal',
+              contentStyle: { backgroundColor: 'transparent' },
+              gestureEnabled: false,
+            }}
+          />
+          <Stack.Screen
+            name="profile-edit"
+            options={{
+              animation: 'none',
+              presentation: 'transparentModal',
+              contentStyle: { backgroundColor: 'transparent' },
+              gestureEnabled: false,
+            }}
+          />
+          <Stack.Screen
+            name="profile-subscription"
+            options={{
+              animation: 'none',
+              presentation: 'transparentModal',
+              contentStyle: { backgroundColor: 'transparent' },
+              gestureEnabled: false,
+            }}
+          />
+          <Stack.Screen
+            name="activity/[id]"
+            options={{
+              animation: 'none',
+              presentation: 'transparentModal',
+              contentStyle: { backgroundColor: 'transparent' },
+              gestureEnabled: false,
+            }}
+          />
           <Stack.Screen name="custom-workout" options={{ headerShown: false }} />
           <Stack.Screen name="workout-setup" options={{ headerShown: false }} />
         </Stack>

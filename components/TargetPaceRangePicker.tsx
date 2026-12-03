@@ -1,7 +1,8 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -50,6 +51,12 @@ function PaceCard({
   const minScrollRef = useRef<ScrollView>(null);
   const secScrollRef = useRef<ScrollView>(null);
   const isInternalScrollRef = useRef(false);
+  const [wheelsReady, setWheelsReady] = useState(false);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setWheelsReady(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
 
   const minutes = Math.max(1, Math.min(60, Math.floor(paceSec / 60)));
   const seconds = Math.max(0, Math.min(59, paceSec % 60));
@@ -69,11 +76,11 @@ function PaceCard({
 
   // Sync wheels on external change
   useEffect(() => {
-    if (!isInternalScrollRef.current) {
+    if (wheelsReady && !isInternalScrollRef.current) {
       scrollToMinute(minutes, false);
       scrollToSecond(seconds, false);
     }
-  }, [minutes, scrollToMinute, scrollToSecond, seconds]);
+  }, [minutes, scrollToMinute, scrollToSecond, seconds, wheelsReady]);
 
   // Handle minute wheel scroll end
   const handleMinScrollEnd = useCallback(
@@ -190,45 +197,69 @@ function PaceCard({
         />
 
         {/* Minutes Wheel */}
-        <ScrollView
-          ref={minScrollRef}
-          style={styles.wheelColumn}
-          contentContainerStyle={styles.wheelContent}
-          nestedScrollEnabled={true}
-          showsVerticalScrollIndicator={false}
-          snapToInterval={ITEM_HEIGHT}
-          snapToAlignment="center"
-          decelerationRate="fast"
-          onMomentumScrollEnd={(e) =>
-            handleMinScrollEnd(e.nativeEvent.contentOffset.y)
-          }
-          onScrollEndDrag={(e) =>
-            handleMinScrollEnd(e.nativeEvent.contentOffset.y)
-          }
-        >
-          {MINUTES_LIST.map((m) => {
-            const isSelected = m === minutes;
-            return (
-              <TouchableOpacity
-                key={`min-${m}`}
-                style={styles.wheelItem}
-                onPress={() => handleSelectMin(m)}
-                activeOpacity={0.7}
-              >
-                <Text
-                  style={[
-                    styles.wheelText,
-                    isSelected
-                      ? [styles.wheelTextActive, { color: accentColor }]
-                      : styles.wheelTextInactive,
-                  ]}
+        {wheelsReady ? (
+          <ScrollView
+            ref={minScrollRef}
+            style={styles.wheelColumn}
+            contentContainerStyle={styles.wheelContent}
+            nestedScrollEnabled={true}
+            showsVerticalScrollIndicator={false}
+            snapToInterval={ITEM_HEIGHT}
+            snapToAlignment="center"
+            decelerationRate="fast"
+            onMomentumScrollEnd={(e) =>
+              handleMinScrollEnd(e.nativeEvent.contentOffset.y)
+            }
+            onScrollEndDrag={(e) =>
+              handleMinScrollEnd(e.nativeEvent.contentOffset.y)
+            }
+          >
+            {MINUTES_LIST.map((m) => {
+              const isSelected = m === minutes;
+              return (
+                <Pressable
+                  key={`min-${m}`}
+                  style={styles.wheelItem}
+                  onPress={() => handleSelectMin(m)}
                 >
-                  {String(m).padStart(2, "0")}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.wheelText,
+                      isSelected
+                        ? [styles.wheelTextActive, { color: accentColor }]
+                        : styles.wheelTextInactive,
+                    ]}
+                  >
+                    {String(m).padStart(2, "0")}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : (
+          <View style={styles.wheelColumn}>
+            {[
+              minutes > 1 ? minutes - 1 : null,
+              minutes,
+              minutes < 60 ? minutes + 1 : null,
+            ].map((val, idx) => (
+              <View key={`min-ph-${idx}`} style={styles.wheelItem}>
+                {val !== null ? (
+                  <Text
+                    style={[
+                      styles.wheelText,
+                      idx === 1
+                        ? [styles.wheelTextActive, { color: accentColor }]
+                        : styles.wheelTextInactive,
+                    ]}
+                  >
+                    {String(val).padStart(2, "0")}
+                  </Text>
+                ) : null}
+              </View>
+            ))}
+          </View>
+        )}
 
         {/* Colon Separator */}
         <View style={styles.colonBox}>
@@ -236,45 +267,69 @@ function PaceCard({
         </View>
 
         {/* Seconds Wheel */}
-        <ScrollView
-          ref={secScrollRef}
-          style={styles.wheelColumn}
-          contentContainerStyle={styles.wheelContent}
-          nestedScrollEnabled={true}
-          showsVerticalScrollIndicator={false}
-          snapToInterval={ITEM_HEIGHT}
-          snapToAlignment="center"
-          decelerationRate="fast"
-          onMomentumScrollEnd={(e) =>
-            handleSecScrollEnd(e.nativeEvent.contentOffset.y)
-          }
-          onScrollEndDrag={(e) =>
-            handleSecScrollEnd(e.nativeEvent.contentOffset.y)
-          }
-        >
-          {SECONDS_LIST.map((s) => {
-            const isSelected = s === seconds;
-            return (
-              <TouchableOpacity
-                key={`sec-${s}`}
-                style={styles.wheelItem}
-                onPress={() => handleSelectSec(s)}
-                activeOpacity={0.7}
-              >
-                <Text
-                  style={[
-                    styles.wheelText,
-                    isSelected
-                      ? [styles.wheelTextActive, { color: accentColor }]
-                      : styles.wheelTextInactive,
-                  ]}
+        {wheelsReady ? (
+          <ScrollView
+            ref={secScrollRef}
+            style={styles.wheelColumn}
+            contentContainerStyle={styles.wheelContent}
+            nestedScrollEnabled={true}
+            showsVerticalScrollIndicator={false}
+            snapToInterval={ITEM_HEIGHT}
+            snapToAlignment="center"
+            decelerationRate="fast"
+            onMomentumScrollEnd={(e) =>
+              handleSecScrollEnd(e.nativeEvent.contentOffset.y)
+            }
+            onScrollEndDrag={(e) =>
+              handleSecScrollEnd(e.nativeEvent.contentOffset.y)
+            }
+          >
+            {SECONDS_LIST.map((s) => {
+              const isSelected = s === seconds;
+              return (
+                <Pressable
+                  key={`sec-${s}`}
+                  style={styles.wheelItem}
+                  onPress={() => handleSelectSec(s)}
                 >
-                  {String(s).padStart(2, "0")}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.wheelText,
+                      isSelected
+                        ? [styles.wheelTextActive, { color: accentColor }]
+                        : styles.wheelTextInactive,
+                    ]}
+                  >
+                    {String(s).padStart(2, "0")}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : (
+          <View style={styles.wheelColumn}>
+            {[
+              seconds > 0 ? seconds - 1 : null,
+              seconds,
+              seconds < 59 ? seconds + 1 : null,
+            ].map((val, idx) => (
+              <View key={`sec-ph-${idx}`} style={styles.wheelItem}>
+                {val !== null ? (
+                  <Text
+                    style={[
+                      styles.wheelText,
+                      idx === 1
+                        ? [styles.wheelTextActive, { color: accentColor }]
+                        : styles.wheelTextInactive,
+                    ]}
+                  >
+                    {String(val).padStart(2, "0")}
+                  </Text>
+                ) : null}
+              </View>
+            ))}
+          </View>
+        )}
       </View>
 
       {/* Unit label below the wheel */}

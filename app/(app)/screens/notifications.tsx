@@ -1,10 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
 import {
+  BackHandler,
   Image,
   LayoutAnimation,
   Pressable,
@@ -18,6 +19,7 @@ import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeabl
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RunningLoader } from '../../../components/common/RunningLoader';
+import { useTabZoomTransitionClose } from '../../../components/navigation/TabZoomTransition';
 import { useNotifications } from '../../../contexts/NotificationContext';
 import { BRAND_GREEN, useTheme } from '../../../contexts/ThemeContext';
 import { useAuth } from '../../../service/auth';
@@ -52,6 +54,7 @@ const UNDO_WINDOW_MS = 5_000;
   };
   
 export default function NotificationsScreen() {
+    const closeTransition = useTabZoomTransitionClose();
     const { colors, isDark } = useTheme();
     const { user } = useAuth();
     const userId = user?.id ?? null;
@@ -81,6 +84,21 @@ export default function NotificationsScreen() {
       message: string;
     } | null>(null);
     const activeUserId = useRef(userId);
+    const closeScreen = useCallback(() => {
+      if (closeTransition) closeTransition(() => router.back());
+      else router.back();
+    }, [closeTransition]);
+
+    useFocusEffect(
+      useCallback(() => {
+        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+          closeScreen();
+          return true;
+        });
+        return () => subscription.remove();
+      }, [closeScreen]),
+    );
+
     useEffect(() => {
       activeUserId.current = userId;
     }, [userId]);
@@ -201,17 +219,19 @@ export default function NotificationsScreen() {
         ));
     }, [visibleNotifications]);
   
-    const openNotification = async (notification: AppNotification) => {
+    const openNotification = (notification: AppNotification) => {
       setActionError(null);
-      try {
-        await markRead(notification);
-      } catch (requestError) {
+      const destination = getNotificationDestination(notification.type, {
+        ...notification.data,
+        title: notification.title,
+        message: notification.message,
+      });
+      if (destination) router.push(destination as never);
+
+      void markRead(notification).catch((requestError) => {
         setActionError('This notification could not be marked as read.');
         console.warn('[Notifications] Mark read failed', requestError);
-      }
-  
-      const destination = getNotificationDestination(notification.type, notification.data);
-      if (destination) router.push(destination as never);
+      });
     };
   
     const handleMarkAllRead = async () => {
@@ -231,7 +251,7 @@ export default function NotificationsScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Go back"
-            onPress={() => router.back()}
+            onPress={closeScreen}
             style={styles.backButton}
           >
             <Feather name="arrow-left" size={21} color={colors.text} />
@@ -373,7 +393,7 @@ export default function NotificationsScreen() {
                         <View style={styles.notificationContent}>
                           <View style={styles.titleLine}>
                             {!notification.is_read ? <View style={styles.unreadDot} /> : null}
-                            <Text style={[styles.notificationTitle, { color: colors.text }]} numberOfLines={2}>
+                            <Text style={[styles.notificationTitle, { color: colors.text }]}>
                               {notification.title}
                             </Text>
                             <Text
@@ -451,9 +471,9 @@ const styles = StyleSheet.create({
     undoButtonText: { fontSize: 14, fontWeight: '800' },
     eventIconImage: { width: 40, height: 40, borderRadius: 10, marginTop: 1, backgroundColor: '#090B0A' },
     notificationContent: { flex: 1, minWidth: 0 },
-    titleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
+    titleLine: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
     unreadDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: BRAND_GREEN, marginTop: 6 },
-    notificationTitle: { flex: 1, fontSize: 14, lineHeight: 19, fontWeight: '700' },
+    notificationTitle: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: '700' },
     timestamp: { width: 64, flexShrink: 0, fontSize: 11, marginTop: 2, textAlign: 'right' },
     message: { fontSize: 13, lineHeight: 19, marginTop: 5 },
     loadMoreButton: { minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: 10, borderRadius: 12, borderWidth: 1 },

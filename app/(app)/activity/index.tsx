@@ -26,7 +26,7 @@ import {
   type ViewToken
 } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import { useReducedMotion } from 'react-native-reanimated';
+import Reanimated, { Easing as ReanimatedEasing, interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import AppBlurView from '../../../components/common/AppBlurView';
@@ -56,10 +56,9 @@ import {
 } from '../../../src/utils/activityHistoryFilters';
 import {
   formatDistanceFromMeters,
-  formatElevationFromMeters,
   formatPaceFromSecondsPerKm,
 } from '../../../src/utils/activityUnitFormatters';
-import { formatDurationMmSs as formatDuration } from '../../../src/utils/splitFormatters';
+import { formatActivityDuration as formatDuration } from '../../../src/utils/splitFormatters';
 
 const formatActivityType = (activityType: string) =>
   activityType.toLowerCase() === 'walk' ? 'Walk' : 'Run';
@@ -67,6 +66,8 @@ const formatActivityType = (activityType: string) =>
 const activityDetailRequests = new Map<string, Promise<BackendActivity>>();
 const activityDetails = new Map<string, BackendActivity>();
 const ACTIVITY_SELECTION_LONG_PRESS_MS = 550;
+const ORIGIN_OPEN_EASING = ReanimatedEasing.bezier(0.22, 1, 0.36, 1);
+const ORIGIN_CLOSE_EASING = ReanimatedEasing.bezier(0.4, 0, 0.8, 0.2);
 const getActivityDetailCacheKey = (userId: string | null, activityId: BackendActivity['id']) =>
   `${userId ?? 'anonymous'}:${String(activityId)}`;
 const cacheActivityDetail = (key: string, detail: BackendActivity) => {
@@ -327,6 +328,71 @@ const FilterTile = memo(function FilterTile({
   );
 });
 
+const DateFilterTile = memo(function DateFilterTile({
+  selectedDateFilter,
+  filterDate,
+  anchorRef,
+  accentColor,
+  surfaceColor,
+  borderColor,
+  primaryTextColor,
+  onSelectFilter,
+  onSelectDate,
+}: {
+  selectedDateFilter: ActivityDateFilter;
+  filterDate: Date;
+  anchorRef: { current: View | null };
+  accentColor: string;
+  surfaceColor: string;
+  borderColor: string;
+  primaryTextColor: string;
+  onSelectFilter: () => void;
+  onSelectDate: () => void;
+}) {
+  const isActive = selectedDateFilter !== 'all';
+  const foregroundColor = isActive ? '#000000' : primaryTextColor;
+
+  return (
+    <View
+      ref={anchorRef}
+      style={[
+        styles.filterBarButton,
+        styles.dateFilterButton,
+        {
+          backgroundColor: isActive ? accentColor : surfaceColor,
+          borderColor: isActive ? accentColor : borderColor,
+        },
+      ]}
+    >
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`Date filter: ${activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}`}
+        activeOpacity={0.75}
+        onPress={onSelectFilter}
+        style={styles.dateFilterModeAction}
+      >
+        <MaterialCommunityIcons name="calendar-month" size={14} color={foregroundColor} />
+        <Text numberOfLines={1} style={[styles.filterBarText, { color: isActive ? '#000000' : '#2196F3' }]}>
+          {activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}
+        </Text>
+        <Feather name="chevron-down" size={14} color={foregroundColor} />
+      </TouchableOpacity>
+      {isActive && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Change selected date, ${formatDateLabel(filterDate)}`}
+          activeOpacity={0.75}
+          onPress={onSelectDate}
+          style={[styles.dateFilterDateAction, { borderLeftColor: 'rgba(0,0,0,0.18)' }]}
+        >
+          <Text numberOfLines={1} style={styles.dateFilterDateText}>{formatDateLabel(filterDate)}</Text>
+          <Feather name="calendar" size={12} color="#000000" />
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+});
+
 const ActivityCard = memo(function ActivityCard({
   activity,
   accountId,
@@ -568,7 +634,7 @@ const ActivityCard = memo(function ActivityCard({
         ref={cardContentRef}
         style={[styles.cardContent, styles.cardContentWithMenu]}
         accessibilityRole="button"
-        accessibilityLabel={`${activityName} activity, ${formatDistanceFromMeters(activity.distance, distanceUnit)}, ${formatDuration(duration)}, ${formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)}, elevation gain ${formatElevationFromMeters(activity.elevation_gain, distanceUnit)}, elevation loss ${formatElevationFromMeters(activity.elevation_loss, distanceUnit)}`}
+        accessibilityLabel={`${activityName} activity, ${formatDistanceFromMeters(activity.distance, distanceUnit)}, ${formatDuration(duration)}, ${formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)}`}
         accessibilityHint={selectionMode ? 'Tap to select or deselect this activity for deletion.' : 'Open activity details, or long press to select this activity for deletion.'}
         onPress={handleCardPress}
         onPressIn={() => { longPressHandledRef.current = false; }}
@@ -596,20 +662,6 @@ const ActivityCard = memo(function ActivityCard({
               <Feather name="compass" size={13} color={colors.primary} />
               <Text style={[styles.metricSummaryText, { color: colors.text }]} numberOfLines={1}>
                 {formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)}
-              </Text>
-            </View>
-          </View>
-          <View style={styles.metricSummaryRow}>
-            <View style={styles.metricSummaryItem}>
-              <Feather name="trending-up" size={13} color={colors.primary} />
-              <Text style={[styles.metricSummaryText, { color: colors.text }]} numberOfLines={1}>
-                +{formatElevationFromMeters(activity.elevation_gain, distanceUnit)}
-              </Text>
-            </View>
-            <View style={styles.metricSummaryItem}>
-              <Feather name="trending-down" size={13} color={colors.primary} />
-              <Text style={[styles.metricSummaryText, { color: colors.text }]} numberOfLines={1}>
-                −{formatElevationFromMeters(activity.elevation_loss, distanceUnit)}
               </Text>
             </View>
           </View>
@@ -746,27 +798,19 @@ const ActivityCard = memo(function ActivityCard({
 });
 
 const HISTORY_PAGE_SIZE = 30;
-const MAX_EMPTY_HISTORY_PAGES = 5;
 
 async function fetchHistoryPageSkippingEmptyPages(cursor: string | null) {
   let nextCursor = cursor;
-  let emptyPages = 0;
+  const visitedCursors = new Set<string>();
 
   while (true) {
     const result = await activityAPI.listPage(nextCursor, HISTORY_PAGE_SIZE);
     if (result.activities.length > 0) return result;
 
-    emptyPages += 1;
     const cursorAdvanced = result.nextCursor !== null && result.nextCursor !== nextCursor;
     if (!result.hasMore || !cursorAdvanced) return result;
-
-    if (emptyPages >= MAX_EMPTY_HISTORY_PAGES) {
-      console.warn(
-        '[ActivityHistory] Stopped auto-continuing after 5 empty filtered pages.',
-        { cursor: result.nextCursor },
-      );
-      return { ...result, hasMore: true };
-    }
+    if (visitedCursors.has(result.nextCursor!)) return { ...result, hasMore: false };
+    visitedCursors.add(result.nextCursor!);
 
     nextCursor = result.nextCursor;
   }
@@ -840,16 +884,32 @@ export default function ActivityScreen() {
     originScaleX: 0.02,
     originScaleY: 0.02,
   });
-  const [filterPopoverScaleX] = useState(() => new Animated.Value(0.02));
-  const [filterPopoverScaleY] = useState(() => new Animated.Value(0.02));
-  const [filterPopoverOpacity] = useState(() => new Animated.Value(0));
-  const filterPopoverAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const filterPopoverProgress = useSharedValue(0);
+  const filterPopoverOpacity = useSharedValue(0);
+  const filterPopoverOriginScaleX = useSharedValue(0.02);
+  const filterPopoverOriginScaleY = useSharedValue(0.02);
+  const filterPopoverAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(filterPopoverProgress.value, [0, 1], [10, 16]),
+    transform: [
+      { scaleX: interpolate(filterPopoverProgress.value, [0, 1], [filterPopoverOriginScaleX.value, 1]) },
+      { scaleY: interpolate(filterPopoverProgress.value, [0, 1], [filterPopoverOriginScaleY.value, 1]) },
+    ],
+  }));
+  const filterPopoverBackdropAnimatedStyle = useAnimatedStyle(() => ({ opacity: filterPopoverOpacity.value }));
   const filterPopoverClosingRef = useRef(false);
   const filterPopoverRequestIdRef = useRef(0);
-  const [activityOptionsScaleX] = useState(() => new Animated.Value(0.82));
-  const [activityOptionsScaleY] = useState(() => new Animated.Value(0.82));
-  const [activityOptionsOpacity] = useState(() => new Animated.Value(0));
-  const activityOptionsAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const activityOptionsProgress = useSharedValue(0);
+  const activityOptionsOpacity = useSharedValue(0);
+  const activityOptionsOriginScaleX = useSharedValue(0.02);
+  const activityOptionsOriginScaleY = useSharedValue(0.02);
+  const activityOptionsAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(activityOptionsProgress.value, [0, 1], [10, 14]),
+    transform: [
+      { scaleX: interpolate(activityOptionsProgress.value, [0, 1], [activityOptionsOriginScaleX.value, 1]) },
+      { scaleY: interpolate(activityOptionsProgress.value, [0, 1], [activityOptionsOriginScaleY.value, 1]) },
+    ],
+  }));
+  const activityOptionsBackdropAnimatedStyle = useAnimatedStyle(() => ({ opacity: activityOptionsOpacity.value }));
   const activityOptionsClosingRef = useRef(false);
   const typeFilterAnchorRef = useRef<View>(null);
   const dateFilterAnchorRef = useRef<View>(null);
@@ -930,11 +990,11 @@ export default function ActivityScreen() {
       const originScaleX = Math.min(1, anchorWidth / width);
       const originScaleY = Math.min(1, anchorHeight / maxHeight);
 
-      filterPopoverAnimationRef.current?.stop();
       filterPopoverClosingRef.current = false;
-      filterPopoverScaleX.setValue(reduceMotion ? 1 : originScaleX);
-      filterPopoverScaleY.setValue(reduceMotion ? 1 : originScaleY);
-      filterPopoverOpacity.setValue(reduceMotion ? 1 : 0);
+      filterPopoverProgress.value = 0;
+      filterPopoverOriginScaleX.value = reduceMotion ? 1 : originScaleX;
+      filterPopoverOriginScaleY.value = reduceMotion ? 1 : originScaleY;
+      filterPopoverOpacity.value = reduceMotion ? 1 : 0;
 
       setFilterPopoverPosition({
         left,
@@ -948,81 +1008,38 @@ export default function ActivityScreen() {
       });
       setActiveFilterPopover(filter);
     });
-  }, [filterPopoverOpacity, filterPopoverScaleX, filterPopoverScaleY, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
+  }, [filterPopoverOpacity, filterPopoverOriginScaleX, filterPopoverOriginScaleY, filterPopoverProgress, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
 
   const animateFilterPopoverIn = useCallback(() => {
-    filterPopoverAnimationRef.current?.stop();
     filterPopoverClosingRef.current = false;
     if (reduceMotion) {
-      filterPopoverScaleX.setValue(1);
-      filterPopoverScaleY.setValue(1);
-      filterPopoverOpacity.setValue(1);
+      filterPopoverProgress.value = 1;
+      filterPopoverOpacity.value = 1;
       return;
     }
-    const animation = Animated.parallel([
-      Animated.timing(filterPopoverScaleX, {
-        toValue: 1,
-        duration: 250,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverScaleY, {
-        toValue: 1,
-        duration: 250,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverOpacity, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    filterPopoverAnimationRef.current = animation;
-    animation.start();
-  }, [filterPopoverOpacity, filterPopoverScaleX, filterPopoverScaleY, reduceMotion]);
+    filterPopoverProgress.value = withTiming(1, { duration: 380, easing: ORIGIN_OPEN_EASING });
+    filterPopoverOpacity.value = withTiming(1, { duration: 300, easing: ORIGIN_OPEN_EASING });
+  }, [filterPopoverOpacity, filterPopoverProgress, reduceMotion]);
 
   const closeFilterPopover = useCallback(() => {
     if (!activeFilterPopover || filterPopoverClosingRef.current) return;
     filterPopoverRequestIdRef.current += 1;
     filterPopoverClosingRef.current = true;
-    filterPopoverAnimationRef.current?.stop();
 
-    const finishClose = ({ finished }: { finished: boolean }) => {
-      if (!finished) return;
+    const finishClose = () => {
       filterPopoverClosingRef.current = false;
       setActiveFilterPopover(null);
     };
 
     if (reduceMotion) {
-      finishClose({ finished: true });
+      finishClose();
       return;
     }
-
-    const animation = Animated.parallel([
-      Animated.timing(filterPopoverScaleX, {
-        toValue: filterPopoverPosition.originScaleX,
-        duration: 210,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverScaleY, {
-        toValue: filterPopoverPosition.originScaleY,
-        duration: 210,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(filterPopoverOpacity, {
-        toValue: 0,
-        duration: 180,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    filterPopoverAnimationRef.current = animation;
-    animation.start(finishClose);
-  }, [activeFilterPopover, filterPopoverOpacity, filterPopoverPosition.originScaleX, filterPopoverPosition.originScaleY, filterPopoverScaleX, filterPopoverScaleY, reduceMotion]);
+    filterPopoverProgress.value = withTiming(0, { duration: 360, easing: ORIGIN_CLOSE_EASING }, (finished) => {
+      if (finished) runOnJS(finishClose)();
+    });
+    filterPopoverOpacity.value = withTiming(0, { duration: 280, easing: ORIGIN_CLOSE_EASING });
+  }, [activeFilterPopover, filterPopoverOpacity, filterPopoverProgress, reduceMotion]);
 
   const showSelectionToast = useCallback((message: string) => {
     if (selectionToastTimerRef.current) clearTimeout(selectionToastTimerRef.current);
@@ -1035,8 +1052,6 @@ export default function ActivityScreen() {
 
   useEffect(() => () => {
     if (selectionToastTimerRef.current) clearTimeout(selectionToastTimerRef.current);
-    filterPopoverAnimationRef.current?.stop();
-    activityOptionsAnimationRef.current?.stop();
   }, []);
 
   const handleViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken[] }) => {
@@ -1117,12 +1132,14 @@ export default function ActivityScreen() {
     let hasUsableHistory = hasLoadedHistoryRef.current;
     cursorRef.current = null;
     loadingFirstPageRef.current = true;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
     setHasMore(true);
     if (!hasUsableHistory) setLoading(true);
 
     try {
       setError(null);
-      const cached = await activityAPI.getCachedFirstPage();
+      const cached = hasUsableHistory ? null : await activityAPI.getCachedFirstPage();
       if (cached && requestId === requestIdRef.current) {
         hasUsableHistory = true;
         hasLoadedHistoryRef.current = true;
@@ -1132,13 +1149,57 @@ export default function ActivityScreen() {
         cursorRef.current = cached.nextCursor;
         setLoading(false);
       }
-      const result = await fetchHistoryPageSkippingEmptyPages(null);
+      let result = await fetchHistoryPageSkippingEmptyPages(null);
       if (requestId !== requestIdRef.current) return;
+
+      let allActivities = result.activities;
+      let knownIds = new Set(allActivities.map((activity) => String(activity.id)));
+      let totalCount = result.totalCount;
+      hasUsableHistory = true;
       hasLoadedHistoryRef.current = true;
-      setActivities(result.activities);
+      setActivities(allActivities);
+      setTotalHistoryCount(totalCount);
       setHasMore(result.hasMore);
-      setTotalHistoryCount(result.totalCount ?? result.activities.length);
       cursorRef.current = result.nextCursor;
+      setLoading(false);
+
+      const visitedCursors = new Set<string>();
+      let nextCursor = result.nextCursor;
+      let hasMorePages = result.hasMore;
+      loadingMoreRef.current = Boolean(hasMorePages && nextCursor);
+      setLoadingMore(loadingMoreRef.current);
+
+      while (hasMorePages && nextCursor && !visitedCursors.has(nextCursor)) {
+        if (requestId !== requestIdRef.current) return;
+        visitedCursors.add(nextCursor);
+        result = await fetchHistoryPageSkippingEmptyPages(nextCursor);
+        if (requestId !== requestIdRef.current) return;
+
+        const newActivities = result.activities.filter((activity) => {
+          const id = String(activity.id);
+          if (knownIds.has(id)) return false;
+          knownIds.add(id);
+          return true;
+        });
+        if (newActivities.length > 0) {
+          allActivities = [...allActivities, ...newActivities];
+          setActivities(allActivities);
+        }
+
+        totalCount = result.totalCount ?? totalCount;
+        setTotalHistoryCount(totalCount);
+        nextCursor = result.nextCursor;
+        hasMorePages = result.hasMore;
+        cursorRef.current = nextCursor;
+        setHasMore(hasMorePages && Boolean(nextCursor));
+      }
+
+      if (requestId !== requestIdRef.current) return;
+      setHasMore(false);
+      cursorRef.current = null;
+      const finalTotalCount = Math.max(totalCount ?? 0, allActivities.length);
+      setTotalHistoryCount(finalTotalCount);
+      void activityAPI.cacheHistorySnapshot(allActivities, finalTotalCount);
     } catch (requestError) {
       if (requestId !== requestIdRef.current) return;
       if (hasUsableHistory || hasLoadedHistoryRef.current) {
@@ -1152,6 +1213,8 @@ export default function ActivityScreen() {
     } finally {
       if (requestId === requestIdRef.current) {
         loadingFirstPageRef.current = false;
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
         setLoading(false);
       }
     }
@@ -1384,10 +1447,7 @@ export default function ActivityScreen() {
     if (activityOptionsClosingRef.current) return;
 
     activityOptionsClosingRef.current = true;
-    activityOptionsAnimationRef.current?.stop();
-
-    const finishClose = ({ finished }: { finished: boolean }) => {
-      if (!finished) return;
+    const finishClose = () => {
       activityOptionsClosingRef.current = false;
       setActivityOptionsActivity(null);
       setActivityOptionsMessage(null);
@@ -1395,33 +1455,14 @@ export default function ActivityScreen() {
     };
 
     if (reduceMotion) {
-      finishClose({ finished: true });
+      finishClose();
       return;
     }
-
-    const animation = Animated.parallel([
-      Animated.timing(activityOptionsScaleX, {
-        toValue: activityOptionsPosition.originScaleX,
-        duration: 160,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsScaleY, {
-        toValue: activityOptionsPosition.originScaleY,
-        duration: 160,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsOpacity, {
-        toValue: 0,
-        duration: 140,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    activityOptionsAnimationRef.current = animation;
-    animation.start(finishClose);
-  }, [activityOptionsActivity, activityOptionsOpacity, activityOptionsPosition.originScaleX, activityOptionsPosition.originScaleY, activityOptionsScaleX, activityOptionsScaleY, reduceMotion]);
+    activityOptionsProgress.value = withTiming(0, { duration: 360, easing: ORIGIN_CLOSE_EASING }, (finished) => {
+      if (finished) runOnJS(finishClose)();
+    });
+    activityOptionsOpacity.value = withTiming(0, { duration: 280, easing: ORIGIN_CLOSE_EASING });
+  }, [activityOptionsActivity, activityOptionsOpacity, activityOptionsProgress, reduceMotion]);
 
   const openActivityRouteMenu = useCallback((activity: BackendActivity, anchor: ActivityMenuAnchor) => {
     const routeId = Number(activity.saved_route_id);
@@ -1445,11 +1486,11 @@ export default function ActivityScreen() {
     const originYPercent = ((anchorCenterY - top) / menuHeight) * 100;
     const originScaleX = Math.min(1, anchor.width / menuWidth);
     const originScaleY = Math.min(1, anchor.height / menuHeight);
-    activityOptionsAnimationRef.current?.stop();
     activityOptionsClosingRef.current = false;
-    activityOptionsScaleX.setValue(reduceMotion ? 1 : originScaleX);
-    activityOptionsScaleY.setValue(reduceMotion ? 1 : originScaleY);
-    activityOptionsOpacity.setValue(reduceMotion ? 1 : 0);
+    activityOptionsProgress.value = 0;
+    activityOptionsOriginScaleX.value = reduceMotion ? 1 : originScaleX;
+    activityOptionsOriginScaleY.value = reduceMotion ? 1 : originScaleY;
+    activityOptionsOpacity.value = reduceMotion ? 1 : 0;
     setActivityOptionsPosition({ left, top, width: menuWidth, originXPercent, originYPercent, originScaleX, originScaleY });
     setActivityOptionsMessage(
       hasMissingRouteId
@@ -1457,40 +1498,18 @@ export default function ActivityScreen() {
         : null,
     );
     setActivityOptionsActivity(activity);
-  }, [activityOptionsOpacity, activityOptionsScaleX, activityOptionsScaleY, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
+  }, [activityOptionsOpacity, activityOptionsOriginScaleX, activityOptionsOriginScaleY, activityOptionsProgress, insets.bottom, insets.left, insets.right, insets.top, reduceMotion, windowHeight, windowWidth]);
 
   const animateActivityOptionsIn = useCallback(() => {
-    activityOptionsAnimationRef.current?.stop();
     activityOptionsClosingRef.current = false;
     if (reduceMotion) {
-      activityOptionsScaleX.setValue(1);
-      activityOptionsScaleY.setValue(1);
-      activityOptionsOpacity.setValue(1);
+      activityOptionsProgress.value = 1;
+      activityOptionsOpacity.value = 1;
       return;
     }
-    const animation = Animated.parallel([
-      Animated.timing(activityOptionsScaleX, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsScaleY, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(activityOptionsOpacity, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    activityOptionsAnimationRef.current = animation;
-    animation.start();
-  }, [activityOptionsOpacity, activityOptionsScaleX, activityOptionsScaleY, reduceMotion]);
+    activityOptionsProgress.value = withTiming(1, { duration: 380, easing: ORIGIN_OPEN_EASING });
+    activityOptionsOpacity.value = withTiming(1, { duration: 300, easing: ORIGIN_OPEN_EASING });
+  }, [activityOptionsOpacity, activityOptionsProgress, reduceMotion]);
 
   const openSaveRouteDialog = useCallback((activity: BackendActivity, validateRouteReady = false) => {
     launchFromView(saveRouteActionRef.current, (origin) => {
@@ -1685,6 +1704,28 @@ export default function ActivityScreen() {
     return `${loadedCount} of ${totalHistoryCount} loaded`;
   }, [activities.length, totalHistoryCount]);
 
+  const hasActiveHistoryFilters = selectedType !== 'All types'
+    || selectedDateFilter !== 'all'
+    || selectedDistanceRange !== 'all';
+  const hasVisibleAppliedFilterChips = selectedType !== 'All types'
+    || selectedDistanceRange !== 'all';
+  const totalWorkoutsDisplay = useMemo(() => {
+    if (hasActiveHistoryFilters) {
+      const visibleCount = visibleActivities.length.toLocaleString();
+      return hasMore || loadingMore ? `${visibleCount}+` : visibleCount;
+    }
+    if (totalHistoryCount !== null) return totalHistoryCount.toLocaleString();
+    const loadedCount = activities.length.toLocaleString();
+    return hasMore || loadingMore ? `${loadedCount}+` : loadedCount;
+  }, [activities.length, hasActiveHistoryFilters, hasMore, loadingMore, totalHistoryCount, visibleActivities.length]);
+
+  const clearHistoryFilters = useCallback(() => {
+    setSelectedType('All types');
+    setSelectedDateFilter('all');
+    setSelectedDistanceRange('all');
+    setFilterDate(new Date());
+  }, []);
+
   const listExtraData = useMemo(
     () => ({
       selectionMode,
@@ -1796,63 +1837,91 @@ export default function ActivityScreen() {
       </View>
 
       <MotionEntrance delay={45}>
-        <ScrollView
-          horizontal
-          style={styles.filterRowScroll}
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRowBar}
-        >
-          <FilterTile
-            label={activityTypeOptions.find((option) => option.value === selectedType)?.label ?? 'All types'}
-            icon="run"
-            onPress={() => openFilterPopover('type', typeFilterAnchorRef, 210)}
-            anchorRef={typeFilterAnchorRef}
-            accentColor={colors.primary}
-            surfaceColor={colors.surface}
-            borderColor={colors.border}
-            primaryTextColor={colors.text}
-            isActive={selectedType !== 'All types'}
-          />
-          <FilterTile
-            label={activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}
-            icon="calendar-month"
-            onPress={() => openFilterPopover('date', dateFilterAnchorRef, 250)}
-            anchorRef={dateFilterAnchorRef}
-            accentColor={colors.primary}
-            surfaceColor={colors.surface}
-            borderColor={colors.border}
-            primaryTextColor={colors.text}
-            isActive={selectedDateFilter !== 'all'}
-          />
-          <FilterTile
-            label={activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? 'Any distance'}
-            icon="ruler"
-            onPress={() => openFilterPopover('distance', distanceFilterAnchorRef, 280)}
-            anchorRef={distanceFilterAnchorRef}
-            accentColor={colors.primary}
-            surfaceColor={colors.surface}
-            borderColor={colors.border}
-            primaryTextColor={colors.text}
-            isActive={selectedDistanceRange !== 'all'}
-          />
-          {selectedDateFilter !== 'all' && (
+        <View>
+          <View style={styles.filterHeaderRow}>
             <FilterTile
-              label={formatDateLabel(filterDate)}
-              icon="calendar-month"
-              onPress={() => launchFromView(datePickerAnchorRef.current, (origin) => {
-                setDatePickerLaunchOrigin(origin);
-                setShowNativeDatePicker(true);
-              })}
-              anchorRef={datePickerAnchorRef}
+              label={activityTypeOptions.find((option) => option.value === selectedType)?.label ?? 'All types'}
+              icon="run"
+              onPress={() => openFilterPopover('type', typeFilterAnchorRef, 210)}
+              anchorRef={typeFilterAnchorRef}
               accentColor={colors.primary}
               surfaceColor={colors.surface}
               borderColor={colors.border}
               primaryTextColor={colors.text}
-              isActive
-              showChevron={false}
+              isActive={selectedType !== 'All types'}
             />
+            <DateFilterTile
+              selectedDateFilter={selectedDateFilter}
+              filterDate={filterDate}
+              anchorRef={dateFilterAnchorRef}
+              accentColor={colors.primary}
+              surfaceColor={colors.surface}
+              borderColor={colors.border}
+              primaryTextColor={colors.text}
+              onSelectFilter={() => openFilterPopover('date', dateFilterAnchorRef, 250)}
+              onSelectDate={() => launchFromView(dateFilterAnchorRef.current, (origin) => {
+                setDatePickerLaunchOrigin(origin);
+                setShowNativeDatePicker(true);
+              })}
+            />
+            <FilterTile
+              label={activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? 'Any distance'}
+              icon="ruler"
+              onPress={() => openFilterPopover('distance', distanceFilterAnchorRef, 280)}
+              anchorRef={distanceFilterAnchorRef}
+              accentColor={colors.primary}
+              surfaceColor={colors.surface}
+              borderColor={colors.border}
+              primaryTextColor={colors.text}
+              isActive={selectedDistanceRange !== 'all'}
+            />
+          </View>
+          {hasVisibleAppliedFilterChips && (
+            <View style={styles.appliedFiltersRow}>
+              <Text style={[styles.appliedFiltersLabel, { color: colors.textSecondary }]}>Applied filters:</Text>
+              {selectedType !== 'All types' && (
+                <View style={[styles.appliedFilterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text numberOfLines={1} style={[styles.appliedFilterText, { color: colors.text }]}>
+                    {activityTypeOptions.find((option) => option.value === selectedType)?.label ?? selectedType}
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove activity type filter"
+                    hitSlop={6}
+                    onPress={() => setSelectedType('All types')}
+                    style={styles.appliedFilterRemove}
+                  >
+                    <Feather name="x" size={13} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              {selectedDistanceRange !== 'all' && (
+                <View style={[styles.appliedFilterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text numberOfLines={1} style={[styles.appliedFilterText, { color: colors.text }]}>
+                    {activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? selectedDistanceRange}
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove distance filter"
+                    hitSlop={6}
+                    onPress={() => setSelectedDistanceRange('all')}
+                    style={styles.appliedFilterRemove}
+                  >
+                    <Feather name="x" size={13} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Clear all history filters"
+                onPress={clearHistoryFilters}
+                style={styles.clearFiltersAction}
+              >
+                <Text style={[styles.clearFiltersText, { color: colors.primary }]}>Clear</Text>
+              </TouchableOpacity>
+            </View>
           )}
-        </ScrollView>
+        </View>
       </MotionEntrance>
 
       {selectionMode && (
@@ -1911,25 +1980,24 @@ export default function ActivityScreen() {
       )}
 
       <Modal transparent visible={activeFilterPopover === 'type'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
-        <Animated.View style={[styles.filterPopoverBackdrop, { opacity: filterPopoverOpacity }]}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close activity type filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
-          <Animated.View style={{
+          <View style={{
             position: 'absolute',
             left: filterPopoverPosition.left,
             top: filterPopoverPosition.top,
             width: filterPopoverPosition.width,
             maxHeight: filterPopoverPosition.maxHeight,
           }}>
-            <Animated.View style={{
+            <Reanimated.View style={[{
               width: filterPopoverPosition.width,
               maxHeight: filterPopoverPosition.maxHeight,
-              transform: [{ scaleX: filterPopoverScaleX }, { scaleY: filterPopoverScaleY }],
               transformOrigin: [
                 `${filterPopoverPosition.originXPercent}%`,
                 `${filterPopoverPosition.originYPercent}%`,
                 0,
               ],
-            }}>
+            }, filterPopoverAnimatedStyle]}>
               <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
               <ScrollView style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]} contentContainerStyle={styles.filterPopoverScrollContent} showsVerticalScrollIndicator={false}>
                 {activityTypeOptions.map((option) => {
@@ -1951,31 +2019,30 @@ export default function ActivityScreen() {
                 })}
               </ScrollView>
               </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
       </Modal>
 
       <Modal transparent visible={activeFilterPopover === 'date'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
-        <Animated.View style={[styles.filterPopoverBackdrop, { opacity: filterPopoverOpacity }]}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close date filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
-          <Animated.View style={{
+          <View style={{
             position: 'absolute',
             left: filterPopoverPosition.left,
             top: filterPopoverPosition.top,
             width: filterPopoverPosition.width,
             maxHeight: filterPopoverPosition.maxHeight,
           }}>
-            <Animated.View style={{
+            <Reanimated.View style={[{
               width: filterPopoverPosition.width,
               maxHeight: filterPopoverPosition.maxHeight,
-              transform: [{ scaleX: filterPopoverScaleX }, { scaleY: filterPopoverScaleY }],
               transformOrigin: [
                 `${filterPopoverPosition.originXPercent}%`,
                 `${filterPopoverPosition.originYPercent}%`,
                 0,
               ],
-            }}>
+            }, filterPopoverAnimatedStyle]}>
               <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <ScrollView
                   style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]}
@@ -2003,31 +2070,30 @@ export default function ActivityScreen() {
                   })}
                 </ScrollView>
               </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
       </Modal>
 
       <Modal transparent visible={activeFilterPopover === 'distance'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
-        <Animated.View style={[styles.filterPopoverBackdrop, { opacity: filterPopoverOpacity }]}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close distance filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
-          <Animated.View style={{
+          <View style={{
             position: 'absolute',
             left: filterPopoverPosition.left,
             top: filterPopoverPosition.top,
             width: filterPopoverPosition.width,
             maxHeight: filterPopoverPosition.maxHeight,
           }}>
-            <Animated.View style={{
+            <Reanimated.View style={[{
               width: filterPopoverPosition.width,
               maxHeight: filterPopoverPosition.maxHeight,
-              transform: [{ scaleX: filterPopoverScaleX }, { scaleY: filterPopoverScaleY }],
               transformOrigin: [
                 `${filterPopoverPosition.originXPercent}%`,
                 `${filterPopoverPosition.originYPercent}%`,
                 0,
               ],
-            }}>
+            }, filterPopoverAnimatedStyle]}>
               <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
               <ScrollView style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]} contentContainerStyle={styles.filterPopoverScrollContent} showsVerticalScrollIndicator={false}>
                 {activityDistanceOptions.map((option) => {
@@ -2049,9 +2115,9 @@ export default function ActivityScreen() {
                 })}
               </ScrollView>
               </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
       </Modal>
 
       <ThemedCalendarPicker
@@ -2079,6 +2145,16 @@ export default function ActivityScreen() {
         <FlatList
           ref={activityListRef}
           data={activityRows}
+          ListHeaderComponent={(
+            <View
+              accessibilityRole="summary"
+              accessibilityLabel={`Total workouts: ${totalWorkoutsDisplay}`}
+              style={styles.totalWorkoutSummaryRow}
+            >
+              <Text style={[styles.totalWorkoutSummaryLabel, { color: colors.text }]}>Total Workouts</Text>
+              <Text style={[styles.totalWorkoutSummaryCount, { color: colors.primary }]}>{totalWorkoutsDisplay}</Text>
+            </View>
+          )}
           extraData={listExtraData}
           keyExtractor={(item) => item.key}
           renderItem={renderActivityRow}
@@ -2127,7 +2203,7 @@ export default function ActivityScreen() {
         onShow={animateActivityOptionsIn}
         onRequestClose={() => closeActivityOptions()}
       >
-        <Animated.View style={[styles.activityOptionsBackdrop, { opacity: activityOptionsOpacity }]}>
+        <Reanimated.View style={[styles.activityOptionsBackdrop, activityOptionsBackdropAnimatedStyle]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Close activity options"
@@ -2135,7 +2211,7 @@ export default function ActivityScreen() {
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
           />
           {optionsActivity && (
-            <Animated.View style={[
+            <Reanimated.View style={[
               styles.activityOptionsMenu,
               {
                 left: activityOptionsPosition.left,
@@ -2148,8 +2224,8 @@ export default function ActivityScreen() {
                   `${activityOptionsPosition.originYPercent}%`,
                   0,
                 ],
-                transform: [{ scaleX: activityOptionsScaleX }, { scaleY: activityOptionsScaleY }],
               },
+              activityOptionsAnimatedStyle,
             ]}>
               <TouchableOpacity
                 accessibilityRole="button"
@@ -2195,9 +2271,9 @@ export default function ActivityScreen() {
                   {activityOptionsMessage}
                 </Text>
               )}
-            </Animated.View>
+            </Reanimated.View>
           )}
-        </Animated.View>
+        </Reanimated.View>
       </Modal>
       <OriginZoomModal
         visible={deleteDialogVisible}
@@ -2349,6 +2425,17 @@ const styles = StyleSheet.create({
   headingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   headingCopy: { flex: 1, minWidth: 0 },
   headingActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  filterHeaderRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  totalWorkoutSummaryRow: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingLeft: 12, paddingRight: 4, paddingTop: 4, paddingBottom: 4 },
+  totalWorkoutSummaryLabel: { fontSize: 14, fontWeight: '700' },
+  totalWorkoutSummaryCount: { fontSize: 12, fontWeight: '700' },
+  appliedFiltersRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 },
+  appliedFiltersLabel: { fontSize: 11, lineHeight: 16, fontWeight: '700' },
+  appliedFilterChip: { maxWidth: '100%', minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 9, paddingRight: 3, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
+  appliedFilterText: { flexShrink: 1, fontSize: 11, lineHeight: 15, fontWeight: '700' },
+  appliedFilterRemove: { width: 25, height: 26, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  clearFiltersAction: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 5 },
+  clearFiltersText: { fontSize: 11, fontWeight: '800' },
   importGpxButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   title: { color: '#F7F7F7', fontSize: 31, fontWeight: '700' },
   subtitle: { color: '#A9ADAF', fontSize: 15, marginTop: 4 },
@@ -2365,9 +2452,11 @@ const styles = StyleSheet.create({
   deleteSelectedButtonGradient: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, paddingHorizontal: 16 },
   deleteSelectedButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   deleteButtonChevron: { position: 'absolute', right: 14, width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.18)' },
-  filterRowScroll: { marginBottom: 10 },
-  filterRowBar: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', gap: 6, paddingRight: 2 },
-  filterBarButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 10, borderWidth: 1, minHeight: 36 },
+  filterBarButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 10, borderWidth: 1, minHeight: 36, flexShrink: 0 },
+  dateFilterButton: { paddingHorizontal: 0, paddingVertical: 0, gap: 0, overflow: 'hidden' },
+  dateFilterModeAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 7, paddingRight: 5 },
+  dateFilterDateAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 7, borderLeftWidth: StyleSheet.hairlineWidth },
+  dateFilterDateText: { color: '#000000', fontSize: 11, lineHeight: 15, fontWeight: '700' },
   filterPopoverBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.12)' },
   filterPopoverCard: { position: 'absolute', borderWidth: 1, borderRadius: 14, padding: 8, overflow: 'visible', elevation: 18, shadowColor: '#000000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.18, shadowRadius: 14 },
   filterPopoverScroll: { flexGrow: 0, flexShrink: 1 },
@@ -2376,7 +2465,7 @@ const styles = StyleSheet.create({
   optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 2 },
   optionText: { fontSize: 14, fontWeight: '600' },
   scrollContent: { paddingBottom: 118 },
-  sectionHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingBottom: 8 },
+  sectionHeader: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 4, paddingBottom: 6 },
   sectionTitle: { flex: 1, fontSize: 19, fontWeight: '700' },
   sectionCount: { fontSize: 12, fontWeight: '600' },
   dayHeader: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 12, paddingRight: 4, marginTop: 2 },
@@ -2422,7 +2511,7 @@ const styles = StyleSheet.create({
   distance: { color: '#35C72B', fontSize: 20, lineHeight: 24, fontWeight: '900', marginTop: 1 },
   metricSummaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },
   metricSummaryItem: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
-  metricSummaryText: { fontSize: 12, lineHeight: 15, fontWeight: '700', flexShrink: 1 },
+  metricSummaryText: { fontSize: 13, lineHeight: 16, fontWeight: '700', flexShrink: 1 },
   mapThumbnailContainer: { position: 'relative', width: '34%', aspectRatio: 1, flexShrink: 0, minWidth: 0, marginLeft: 8, borderRadius: 18, overflow: 'hidden', backgroundColor: '#E5E7EB' },
   mapThumbnailImage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   mapPreviewPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#E5E7EB' },

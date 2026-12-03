@@ -34,9 +34,14 @@ interface ActivitySplitsModalProps {
   extraLaps?: ActivityLapRecord[];
   extraDistanceMeters?: number | null;
   distanceUnit?: string | null;
+  transparent?: boolean;
   onClose: () => void;
   onRetry: () => void;
   launchOrigin?: DashboardLaunchOrigin;
+  duration?: number;
+  opacityDuration?: number;
+  closeDuration?: number;
+  closeOpacityDuration?: number;
   onExitComplete?: () => void;
 }
 
@@ -242,9 +247,14 @@ export default function ActivitySplitsModal({
   extraLaps = [],
   extraDistanceMeters,
   distanceUnit,
+  transparent,
   onClose,
   onRetry,
   launchOrigin,
+  duration,
+  opacityDuration,
+  closeDuration,
+  closeOpacityDuration,
   onExitComplete,
 }: ActivitySplitsModalProps) {
   const { isDark, colors } = useTheme();
@@ -397,7 +407,17 @@ export default function ActivitySplitsModal({
   };
 
   return (
-    <OriginZoomModal visible={visible} launchOrigin={launchOrigin} onExitComplete={onExitComplete} onRequestClose={onClose}>
+    <OriginZoomModal
+      visible={visible}
+      transparent={transparent}
+      launchOrigin={launchOrigin}
+      duration={duration}
+      opacityDuration={opacityDuration}
+      closeDuration={closeDuration}
+      closeOpacityDuration={closeOpacityDuration}
+      onExitComplete={onExitComplete}
+      onRequestClose={onClose}
+    >
         <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
         <View style={[styles.header, { borderBottomColor: colors.border }]}>

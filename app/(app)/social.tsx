@@ -3,7 +3,6 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -17,12 +16,15 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  type AlertButton,
   useWindowDimensions,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import Reanimated, { Easing, interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import ActivitySplitsModal from "../../components/ActivitySplitsModal";
 import { Avatar } from "../../components/Avatar";
 import { RunningLoader } from "../../components/common/RunningLoader";
+import { Alert } from "../../src/components/ThemedAlert";
 import OriginZoomModal from "../../components/navigation/OriginZoomModal";
 import {
   AnchoredMoreButton,
@@ -32,6 +34,8 @@ import {
   formatRelativeTime,
   sortSocialPosts,
 } from "../../components/social/FeedPostCard";
+import { AnchoredCommentReportButton, CommentLikeButton } from "../../components/social/PostInteractionModals";
+import { launchFromView, releaseLaunchOrigin, resolveLaunchOrigin, type DashboardLaunchOrigin } from "../../components/navigation/dashboardLaunchTransition";
 import { useTheme } from "../../contexts/ThemeContext";
 import { getBackendErrorMessage } from "../../service/api";
 import { useAuth } from "../../service/auth";
@@ -66,12 +70,100 @@ const REPORT_REASONS: { value: ContentReportReason; label: string }[] = [
   { value: "OTHER", label: "Other" },
 ];
 
+const MODERATION_ACTION_OPEN_DURATION = 360;
+const MODERATION_ACTION_OPEN_OPACITY_DURATION = 280;
+const MODERATION_ACTION_CLOSE_DURATION = 340;
+const MODERATION_ACTION_CLOSE_OPACITY_DURATION = 260;
+const MODERATION_OPEN_EASING = Easing.bezier(0.22, 1, 0.36, 1);
+const MODERATION_CLOSE_EASING = Easing.bezier(0.4, 0, 0.8, 0.2);
+
+type FeedAnchor = { x: number; y: number; width: number; height: number; anchorId?: string };
+type ModerationTarget = {
+  user: ConnectionUser;
+  kind: "runner" | "workout" | "comment";
+  targetType: ContentReportTargetType;
+  targetId: number;
+  anchor: FeedAnchor;
+  step: "actions" | "report" | "reported";
+  isOwnPost: boolean;
+  post: SocialPost | null;
+};
+type ModerationPopoverFrame = { left: number; top: number; width: number; maxHeight: number };
+type ModerationInsets = { top: number; right: number; bottom: number; left: number };
+type PendingMenuTransition =
+  | { kind: "details" | "edit"; post: SocialPost; launchOrigin?: DashboardLaunchOrigin }
+  | { kind: "delete"; postId: number; launchOrigin?: DashboardLaunchOrigin }
+  | { kind: "report"; target: ModerationTarget; launchOrigin?: DashboardLaunchOrigin }
+  | { kind: "share"; post: SocialPost };
+
+const getModerationPopoverHeight = (target: ModerationTarget) => {
+  if (target.step === "report") return 420;
+  if (target.step === "reported") return 160;
+  const actionCount = (target.post ? 1 : 0)
+    + (target.isOwnPost ? (target.post ? 3 : 2) : 0)
+    + (!target.isOwnPost && target.kind === "runner" ? 1 : 0)
+    + (!target.isOwnPost && target.kind === "workout" && target.post ? 1 : 0)
+    + (!target.isOwnPost ? 1 : 0);
+  return 48 + actionCount * 44 + Math.max(0, actionCount - 1) * 9;
+};
+
+const getModerationPopoverFrame = (
+  target: ModerationTarget,
+  windowWidth: number,
+  windowHeight: number,
+  insets: ModerationInsets,
+  contentHeight = getModerationPopoverHeight(target),
+): ModerationPopoverFrame => {
+  const horizontalMargin = 12;
+  const leftLimit = insets.left + horizontalMargin;
+  const rightLimit = windowWidth - insets.right - horizontalMargin;
+  const width = Math.min(256, rightLimit - leftLimit);
+  const left = Math.max(leftLimit, Math.min(
+    target.anchor.x + target.anchor.width - width,
+    rightLimit - width,
+  ));
+  const topLimit = insets.top + 8;
+  const bottomLimit = windowHeight - insets.bottom - 8;
+  const below = target.anchor.y + target.anchor.height + 4;
+  const availableBelow = Math.max(0, bottomLimit - below);
+  const availableAbove = Math.max(0, target.anchor.y - topLimit - 4);
+  const top = availableBelow >= contentHeight
+    ? below
+    : availableAbove >= contentHeight
+      ? target.anchor.y - contentHeight - 4
+      : availableBelow >= availableAbove
+        ? below
+        : topLimit;
+  return {
+    left,
+    top,
+    width,
+    maxHeight: Math.max(0, Math.min(contentHeight, bottomLimit - top)),
+  };
+};
+
 export default function SocialScreen() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { user } = useAuth();
   const distanceUnit = user?.profile?.distance_unit;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const { findRunners, returnToPrivacy } = useLocalSearchParams<{ findRunners?: string; returnToPrivacy?: string }>();
+  const {
+    findRunners,
+    returnToPrivacy,
+    notificationPostId,
+    notificationCommentId,
+    notificationParentCommentId,
+    notificationTarget,
+  } = useLocalSearchParams<{
+    findRunners?: string;
+    returnToPrivacy?: string;
+    notificationPostId?: string;
+    notificationCommentId?: string;
+    notificationParentCommentId?: string;
+    notificationTarget?: string;
+  }>();
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [myPosts, setMyPosts] = useState<SocialPost[]>([]);
   const [myPostsVisible, setMyPostsVisible] = useState(false);
@@ -90,14 +182,45 @@ export default function SocialScreen() {
   const [blockedIds, setBlockedIds] = useState<Set<number>>(() => new Set());
   const [commentPost, setCommentPost] = useState<SocialPost | null>(null);
   const [detailsPost, setDetailsPost] = useState<SocialPost | null>(null);
+  const [detailsLaunchOrigin, setDetailsLaunchOrigin] = useState<DashboardLaunchOrigin>();
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState<string | null>(null);
   const [workoutBreakdownVisible, setWorkoutBreakdownVisible] = useState(false);
+  const [workoutBreakdownLaunchOrigin, setWorkoutBreakdownLaunchOrigin] = useState<DashboardLaunchOrigin>();
+  const workoutBreakdownButtonRef = useRef<View>(null);
   const detailsRequestId = useRef(0);
+  const notificationOpenRequestRef = useRef<string | null>(null);
+  const notificationPostRef = useRef<SocialPost | null>(null);
+  const feedListRef = useRef<FlatList<SocialPost>>(null);
+  const commentsListRef = useRef<FlatList<SocialComment>>(null);
+  const commentsListViewportRef = useRef<View>(null);
+  const focusedCommentRowRef = useRef<View>(null);
+  const commentsScrollOffsetRef = useRef(0);
   const [comments, setComments] = useState<SocialComment[]>([]);
+  const [notificationFocusedCommentId, setNotificationFocusedCommentId] = useState<number | null>(null);
+  const [notificationFocusedRootCommentId, setNotificationFocusedRootCommentId] = useState<number | null>(null);
+  const [reportedCommentIds, setReportedCommentIds] = useState<Set<number>>(() => new Set());
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsNextCursor, setCommentsNextCursor] = useState<string | null>(null);
+  const [commentsLoadingMore, setCommentsLoadingMore] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [commentText, setCommentText] = useState("");
+  const [replyTarget, setReplyTarget] = useState<{ root: SocialComment; username: string } | null>(null);
+  const [editingComment, setEditingComment] = useState<SocialComment | null>(null);
+  const [commentReplies, setCommentReplies] = useState<Record<number, SocialComment[]>>({});
+  const [expandedCommentIds, setExpandedCommentIds] = useState<Set<number>>(() => new Set());
+  const [replyNextCursors, setReplyNextCursors] = useState<Record<number, string | null>>({});
+  const [replyErrorCursors, setReplyErrorCursors] = useState<Record<number, string | null>>({});
+  const [loadingReplyIds, setLoadingReplyIds] = useState<Set<number>>(() => new Set());
+  const [replyErrors, setReplyErrors] = useState<Record<number, string>>({});
+  const commentLoadRequestId = useRef(0);
+  const loadingReplyIdsRef = useRef(new Set<number>());
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionStart, setMentionStart] = useState<number | null>(null);
+  const [mentionResults, setMentionResults] = useState<ConnectionUser[]>([]);
+  const [mentionProfiles, setMentionProfiles] = useState<Map<string, number>>(() => new Map());
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [commentSelection, setCommentSelection] = useState<{ start: number; end: number } | undefined>();
   const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
   const [editCaption, setEditCaption] = useState("");
   const [editVisibility, setEditVisibility] = useState<SocialPostVisibility>("PUBLIC");
@@ -105,22 +228,51 @@ export default function SocialScreen() {
   const [editHideMap, setEditHideMap] = useState(false);
   const [editPostBusy, setEditPostBusy] = useState(false);
   const [editPostError, setEditPostError] = useState<string | null>(null);
-  const [moderationTarget, setModerationTarget] = useState<{
-    user: ConnectionUser;
-    kind: "runner" | "workout" | "comment";
-    targetType: ContentReportTargetType;
-    targetId: number;
-    anchor: { x: number; y: number; width: number; height: number };
-    step: "actions" | "report" | "reported";
-    isOwnPost: boolean;
-    post: SocialPost | null;
-  } | null>(null);
+  const [editPostLaunchOrigin, setEditPostLaunchOrigin] = useState<DashboardLaunchOrigin>();
+  const [deleteConfirmationVisible, setDeleteConfirmationVisible] = useState(false);
+  const [pendingDeletePost, setPendingDeletePost] = useState<{ postId: number; launchOrigin?: DashboardLaunchOrigin } | null>(null);
+  const [deletePostBusy, setDeletePostBusy] = useState(false);
+  const [moderationTarget, setModerationTarget] = useState<ModerationTarget | null>(null);
+  const pendingMenuTransitionRef = useRef<PendingMenuTransition | null>(null);
+  const moderationPopoverBoundsRef = useRef({ width: 0, height: 0 });
+  const moderationClosingRef = useRef(false);
+  const moderationOpenRef = useRef(false);
+  const moderationRequestIdRef = useRef(0);
+  const moderationEntryRequestIdRef = useRef(-1);
+  const moderationModalShownRef = useRef(false);
+  const [moderationPopoverPosition, setModerationPopoverPosition] = useState<ModerationPopoverFrame>({
+    left: 12,
+    top: 72,
+    width: 256,
+    maxHeight: 420,
+  });
+  const moderationProgress = useSharedValue(0);
+  const moderationBackdropProgress = useSharedValue(0);
+  const moderationOriginXPercent = useSharedValue(50);
+  const moderationOriginYPercent = useSharedValue(50);
+  const moderationOriginScaleX = useSharedValue(0.02);
+  const moderationOriginScaleY = useSharedValue(0.02);
+  const moderationAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: interpolate(moderationProgress.value, [0, 1], [8, 14]),
+    transformOrigin: [`${moderationOriginXPercent.value}%`, `${moderationOriginYPercent.value}%`, 0],
+    transform: [
+      { scaleX: interpolate(moderationProgress.value, [0, 1], [moderationOriginScaleX.value, 1]) },
+      { scaleY: interpolate(moderationProgress.value, [0, 1], [moderationOriginScaleY.value, 1]) },
+    ],
+  }));
+  const moderationBackdropStyle = useAnimatedStyle(() => ({ opacity: moderationBackdropProgress.value }));
+  const markModerationOpen = useCallback(() => {
+    if (!moderationClosingRef.current) moderationOpenRef.current = true;
+  }, []);
+  const postDetailsActionRef = useRef<View>(null);
+  const editPostActionRef = useRef<View>(null);
+  const reportPostActionRef = useRef<View>(null);
+  const deletePostActionRef = useRef<View>(null);
   const [moderationBusy, setModerationBusy] = useState(false);
   const [moderationError, setModerationError] = useState<string | null>(null);
   const [moderationSuccessMessage, setModerationSuccessMessage] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState<ContentReportReason | null>(null);
   const [reportDetails, setReportDetails] = useState("");
-  const [moderationViewportHeight, setModerationViewportHeight] = useState(0);
   const [themedMessage, setThemedMessage] = useState<{ title: string; message: string } | null>(null);
   const [, setRelativeTimeTick] = useState(0);
 
@@ -157,10 +309,11 @@ export default function SocialScreen() {
     })
   ), [detailsPost?.activity.segments]);
 
-  const openWorkoutDetails = useCallback(async (post: SocialPost) => {
+  const openWorkoutDetails = useCallback(async (post: SocialPost, launchOrigin?: DashboardLaunchOrigin) => {
     const requestId = detailsRequestId.current + 1;
     detailsRequestId.current = requestId;
     setDetailsPost(post);
+    setDetailsLaunchOrigin(launchOrigin);
     setDetailsError(null);
     setDetailsLoading(true);
     try {
@@ -205,23 +358,218 @@ export default function SocialScreen() {
     setEditingPost((current) => current?.id === change.postId ? { ...current, ...change.patch } : current);
   }), []);
 
+  const presentModeration = useCallback((target: ModerationTarget) => {
+    moderationRequestIdRef.current += 1;
+    moderationClosingRef.current = false;
+    moderationOpenRef.current = false;
+    moderationEntryRequestIdRef.current = -1;
+    moderationModalShownRef.current = false;
+    moderationPopoverBoundsRef.current = { width: 0, height: 0 };
+    setModerationPopoverPosition(getModerationPopoverFrame(target, windowWidth, windowHeight, insets));
+    moderationProgress.value = reduceMotion ? 1 : 0;
+    moderationBackdropProgress.value = reduceMotion ? 1 : 0;
+    moderationOriginXPercent.value = 50;
+    moderationOriginYPercent.value = 50;
+    moderationOriginScaleX.value = 0.02;
+    moderationOriginScaleY.value = 0.02;
+    setModerationTarget(target);
+  }, [insets, moderationBackdropProgress, moderationOriginScaleX, moderationOriginScaleY, moderationOriginXPercent, moderationOriginYPercent, moderationProgress, reduceMotion, windowHeight, windowWidth]);
+
+  const animateModerationIn = useCallback(() => {
+    if (!moderationTarget || !moderationModalShownRef.current) return;
+    const requestId = moderationRequestIdRef.current;
+    if (moderationEntryRequestIdRef.current === requestId
+      || moderationClosingRef.current) return;
+    const { width, height } = moderationPopoverBoundsRef.current;
+    if (width <= 0 || height <= 0) return;
+
+    moderationEntryRequestIdRef.current = requestId;
+    const frame = getModerationPopoverFrame(moderationTarget, windowWidth, windowHeight, insets, height);
+    setModerationPopoverPosition(frame);
+    const anchorCenterX = moderationTarget.anchor.x + moderationTarget.anchor.width / 2;
+    const anchorCenterY = moderationTarget.anchor.y + moderationTarget.anchor.height / 2;
+    const originXPercent = ((anchorCenterX - frame.left) / width) * 100;
+    const originYPercent = ((anchorCenterY - frame.top) / height) * 100;
+    const originScaleX = Math.min(1, moderationTarget.anchor.width / width);
+    const originScaleY = Math.min(1, moderationTarget.anchor.height / height);
+
+    moderationOriginXPercent.value = originXPercent;
+    moderationOriginYPercent.value = originYPercent;
+    moderationOriginScaleX.value = originScaleX;
+    moderationOriginScaleY.value = originScaleY;
+    moderationProgress.value = reduceMotion ? 1 : 0;
+    if (reduceMotion) {
+      moderationOpenRef.current = true;
+      return;
+    }
+
+    requestAnimationFrame(() => {
+      if (requestId !== moderationRequestIdRef.current || moderationClosingRef.current) return;
+      const isActionsMenu = moderationTarget.step === "actions";
+      moderationProgress.value = withTiming(1, {
+        duration: isActionsMenu ? MODERATION_ACTION_OPEN_DURATION : 440,
+        easing: MODERATION_OPEN_EASING,
+      }, (finished) => {
+        if (finished) runOnJS(markModerationOpen)();
+      });
+      moderationBackdropProgress.value = withTiming(1, {
+        duration: isActionsMenu ? MODERATION_ACTION_OPEN_OPACITY_DURATION : 320,
+        easing: MODERATION_OPEN_EASING,
+      });
+    });
+  }, [insets, markModerationOpen, moderationBackdropProgress, moderationOriginScaleX, moderationOriginScaleY, moderationOriginXPercent, moderationOriginYPercent, moderationProgress, moderationTarget, reduceMotion, windowHeight, windowWidth]);
+
+  const closeModeration = useCallback((afterClose?: () => void) => {
+    if (!moderationTarget) {
+      afterClose?.();
+      return;
+    }
+    if (moderationClosingRef.current) return;
+
+    moderationClosingRef.current = true;
+    const requestId = ++moderationRequestIdRef.current;
+    const target = moderationTarget;
+
+    const finishClose = () => {
+      if (requestId !== moderationRequestIdRef.current) return;
+      moderationClosingRef.current = false;
+      moderationOpenRef.current = false;
+      moderationModalShownRef.current = false;
+      releaseLaunchOrigin({
+        x: target.anchor.x + target.anchor.width / 2,
+        y: target.anchor.y + target.anchor.height / 2,
+        width: target.anchor.width,
+        height: target.anchor.height,
+        anchorId: target.anchor.anchorId,
+      });
+      setModerationTarget(null);
+      if (afterClose) requestAnimationFrame(afterClose);
+    };
+
+    const origin = {
+      x: target.anchor.x + target.anchor.width / 2,
+      y: target.anchor.y + target.anchor.height / 2,
+      width: target.anchor.width,
+      height: target.anchor.height,
+      anchorId: target.anchor.anchorId,
+    };
+    const closeOrigin = moderationOpenRef.current ? origin : { ...origin, anchorId: undefined };
+    moderationOpenRef.current = false;
+    resolveLaunchOrigin(closeOrigin, (resolvedOrigin) => {
+      if (requestId !== moderationRequestIdRef.current) return;
+      const anchorWidth = resolvedOrigin?.width ?? target.anchor.width;
+      const anchorHeight = resolvedOrigin?.height ?? target.anchor.height;
+      const anchorLeft = resolvedOrigin ? resolvedOrigin.x - anchorWidth / 2 : target.anchor.x;
+      const anchorTop = resolvedOrigin ? resolvedOrigin.y - anchorHeight / 2 : target.anchor.y;
+      const popoverHeight = moderationPopoverBoundsRef.current.height || getModerationPopoverHeight(target);
+      const frame = moderationPopoverPosition;
+      moderationOriginXPercent.value = ((anchorLeft + anchorWidth / 2 - frame.left) / frame.width) * 100;
+      moderationOriginYPercent.value = ((anchorTop + anchorHeight / 2 - frame.top) / popoverHeight) * 100;
+      moderationOriginScaleX.value = Math.min(1, anchorWidth / frame.width);
+      moderationOriginScaleY.value = Math.min(1, anchorHeight / popoverHeight);
+
+      if (reduceMotion) {
+        finishClose();
+        return;
+      }
+
+      const isActionsMenu = target.step === "actions";
+      moderationProgress.value = withTiming(0, {
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_DURATION : 400,
+        easing: MODERATION_CLOSE_EASING,
+      }, (finished) => {
+        if (finished) runOnJS(finishClose)();
+      });
+      moderationBackdropProgress.value = withTiming(0, {
+        duration: isActionsMenu ? MODERATION_ACTION_CLOSE_OPACITY_DURATION : 300,
+        easing: MODERATION_CLOSE_EASING,
+      });
+    });
+  }, [moderationBackdropProgress, moderationOriginScaleX, moderationOriginScaleY, moderationOriginXPercent, moderationOriginYPercent, moderationPopoverPosition, moderationProgress, moderationTarget, reduceMotion]);
+  useEffect(() => {
+    if (mentionQuery === null || mentionQuery.length === 0) {
+      setMentionResults([]);
+      setMentionLoading(false);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setMentionLoading(true);
+      void connectionsAPI.search(mentionQuery)
+        .then((response) => {
+          if (active) {
+            const runners = extractApiResults<ConnectionUser>(response.data).filter((runner) => !blockedIds.has(runner.id));
+            setMentionResults(runners);
+            setMentionProfiles((current) => {
+              const next = new Map(current);
+              runners.forEach((runner) => next.set(runner.username.toLowerCase(), runner.id));
+              return next;
+            });
+          }
+        })
+        .catch(() => { if (active) setMentionResults([]); })
+        .finally(() => { if (active) setMentionLoading(false); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [blockedIds, mentionQuery]);
+
+  useEffect(() => {
+    const usernames = Array.from(new Set(comments.flatMap((comment) => (
+      comment.body.match(/(?<![\\w@])@[A-Za-z0-9_+.-]+/g) ?? []
+    ).map((token) => token.slice(1).toLowerCase())))).filter((username) => !mentionProfiles.has(username));
+    if (usernames.length === 0) return;
+    let active = true;
+    void Promise.all(usernames.map(async (username) => {
+      try {
+        const response = await connectionsAPI.search(username);
+        return extractApiResults<ConnectionUser>(response.data).find((runner) => runner.username.toLowerCase() === username);
+      } catch {
+        return undefined;
+      }
+    })).then((runners) => {
+      if (!active) return;
+      setMentionProfiles((current) => {
+        const next = new Map(current);
+        let changed = false;
+        runners.forEach((runner) => {
+          if (runner && !next.has(runner.username.toLowerCase())) {
+            next.set(runner.username.toLowerCase(), runner.id);
+            changed = true;
+          }
+        });
+        return changed ? next : current;
+      });
+    });
+    return () => { active = false; };
+  }, [comments, mentionProfiles]);
+
   const openModeration = useCallback((
     user: ConnectionUser,
     kind: "runner" | "workout" | "comment",
     targetType: ContentReportTargetType,
     targetId: number,
-    anchor: { x: number; y: number; width: number; height: number },
+    anchor: FeedAnchor,
     isOwnPost = false,
     post: SocialPost | null = null,
   ) => {
+    pendingMenuTransitionRef.current = null;
     setModerationError(null);
     setModerationSuccessMessage(null);
     setReportReason(null);
     setReportDetails("");
-    setModerationTarget({ user, kind, targetType, targetId, anchor, step: "actions", isOwnPost, post });
-  }, []);
+    presentModeration({
+      user,
+      kind,
+      targetType,
+      targetId,
+      anchor,
+      step: "actions",
+      isOwnPost,
+      post,
+    });
+  }, [presentModeration]);
 
-  const openRunnerActions = useCallback((runner: ConnectionUser, anchor: { x: number; y: number; width: number; height: number }) => openModeration(runner, "runner", "USER", runner.id, anchor), [openModeration]);
+  const openRunnerActions = useCallback((runner: ConnectionUser, anchor: FeedAnchor) => openModeration(runner, "runner", "USER", runner.id, anchor), [openModeration]);
 
   const submitContentReport = useCallback(async () => {
     if (!moderationTarget || !reportReason) return;
@@ -235,6 +583,9 @@ export default function SocialScreen() {
         ...(reportDetails.trim() ? { details: reportDetails.trim() } : {}),
       });
       setModerationSuccessMessage(response.data.message?.trim() || "Thanks. Your report was sent privately to the moderation team.");
+      if (moderationTarget.targetType === "COMMENT") {
+        setReportedCommentIds((current) => new Set(current).add(moderationTarget.targetId));
+      }
       setModerationTarget((current) => current ? { ...current, step: "reported" } : null);
     } catch (error) {
       setModerationError(getBackendErrorMessage(error));
@@ -243,39 +594,34 @@ export default function SocialScreen() {
     }
   }, [moderationTarget, reportDetails, reportReason]);
 
-  const deleteOwnPost = useCallback((postId: number) => {
-    setModerationTarget(null);
-    Alert.alert(
-      "Delete post?",
-      "This removes the post from Connections and My Posts. The workout will remain in your history.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: () => {
-            void (async () => {
-              try {
-                await socialAPI.deletePost(postId);
-                  publishSocialPostDeleted(postId);
-              } catch (error) {
-                Alert.alert("Unable to delete post", getBackendErrorMessage(error));
-              }
-            })();
-          },
-        },
-      ],
-    );
+  const deleteOwnPost = useCallback((postId: number, launchOrigin?: DashboardLaunchOrigin) => {
+    setPendingDeletePost({ postId, launchOrigin });
+    setDeleteConfirmationVisible(true);
   }, []);
 
-  const openEditPost = useCallback((post: SocialPost) => {
-    setModerationTarget(null);
+  const confirmDeleteOwnPost = useCallback(async () => {
+    if (!pendingDeletePost || deletePostBusy) return;
+    const { postId } = pendingDeletePost;
+    setDeleteConfirmationVisible(false);
+    setDeletePostBusy(true);
+    try {
+      await socialAPI.deletePost(postId);
+      publishSocialPostDeleted(postId);
+    } catch (error) {
+      Alert.alert("Unable to delete post", getBackendErrorMessage(error));
+    } finally {
+      setDeletePostBusy(false);
+    }
+  }, [deletePostBusy, pendingDeletePost]);
+
+  const openEditPost = useCallback((post: SocialPost, launchOrigin?: DashboardLaunchOrigin) => {
     setEditCaption(post.caption || "");
     setEditVisibility(post.visibility === "FOLLOWERS" ? "FOLLOWERS"
       : post.visibility === "ONLY_ME" || post.visibility === "NONE" ? "ONLY_ME" : "PUBLIC");
     setEditCommentsEnabled(post.comments_enabled !== false);
     setEditHideMap(post.hide_map === true);
     setEditPostError(null);
+    setEditPostLaunchOrigin(launchOrigin);
     setEditingPost(post);
   }, []);
 
@@ -342,6 +688,45 @@ export default function SocialScreen() {
     }
   }, []);
 
+  const handleModerationExitComplete = useCallback(() => {
+    const transition = pendingMenuTransitionRef.current;
+    pendingMenuTransitionRef.current = null;
+    if (!transition) return;
+
+    switch (transition.kind) {
+      case "details":
+        void openWorkoutDetails(transition.post, transition.launchOrigin);
+        break;
+      case "edit":
+        openEditPost(transition.post, transition.launchOrigin);
+        break;
+      case "delete":
+        deleteOwnPost(transition.postId, transition.launchOrigin);
+        break;
+      case "report": {
+        const origin = transition.launchOrigin;
+        const anchor = origin?.width && origin.height
+          ? {
+              x: origin.x - origin.width / 2,
+              y: origin.y - origin.height / 2,
+              width: origin.width,
+              height: origin.height,
+              anchorId: origin.anchorId,
+            }
+          : transition.target.anchor;
+        presentModeration({
+          ...transition.target,
+          anchor,
+          step: "report",
+        });
+        break;
+      }
+      case "share":
+        void sharePost(transition.post);
+        break;
+    }
+  }, [deleteOwnPost, openEditPost, openWorkoutDetails, presentModeration, sharePost]);
+
   const closeRunnerSearch = useCallback(() => {
     if (returnToPrivacy === "1") {
       router.back();
@@ -365,11 +750,22 @@ export default function SocialScreen() {
     setLoadError(null);
     try {
       const response = await socialAPI.getFeed();
-      setPosts(sortSocialPosts(extractApiResults<SocialPost>(response.data).filter((post) => (
+      const feedPosts = sortSocialPosts(extractApiResults<SocialPost>(response.data).filter((post) => (
         !blockedIds.has(post.author.id)
         && post.visibility !== "ONLY_ME"
         && post.visibility !== "NONE"
-      ))));
+      )));
+      const notificationPost = notificationPostRef.current;
+      if (notificationPost) {
+        const refreshedNotificationPost = feedPosts.find((post) => post.id === notificationPost.id) ?? notificationPost;
+        notificationPostRef.current = refreshedNotificationPost;
+        setPosts([
+          refreshedNotificationPost,
+          ...feedPosts.filter((post) => post.id !== refreshedNotificationPost.id),
+        ]);
+      } else {
+        setPosts(feedPosts);
+      }
     } catch (error) {
       const message = getBackendErrorMessage(error, "Unable to load the Connections feed.");
       setLoadError(message);
@@ -412,11 +808,10 @@ export default function SocialScreen() {
             ? "FOLLOWERS"
             : null;
       if (!visibility) {
-        setModerationTarget(null);
-        Alert.alert(
+        closeModeration(() => Alert.alert(
           "Sharing is turned off",
           "Your Settings are set to Don't share. Choose Followers, Everyone, or Only me in Settings to share this workout.",
-        );
+        ));
         return;
       }
       const response = await socialAPI.updateWorkoutPost(post.id, { visibility });
@@ -430,14 +825,13 @@ export default function SocialScreen() {
       }
       setMyPosts((current) => current.map((item) => item.id === post.id ? updatedPost : item));
       publishSocialPostPatch(post.id, updatedPost);
-      setModerationTarget(null);
+      closeModeration();
     } catch (error) {
-      setModerationTarget(null);
-      Alert.alert("Unable to share workout", getBackendErrorMessage(error, "Could not update this workout's audience."));
+      closeModeration(() => Alert.alert("Unable to share workout", getBackendErrorMessage(error, "Could not update this workout's audience.")));
     } finally {
       setModerationBusy(false);
     }
-  }, []);
+  }, [closeModeration]);
 
   useEffect(() => {
     if (myPostsVisible) void loadMyPosts();
@@ -447,6 +841,16 @@ export default function SocialScreen() {
     useCallback(() => {
       void loadFeed();
     }, [loadFeed]),
+  );
+
+  useFocusEffect(
+    useCallback(() => () => {
+      const notificationPostId = notificationPostRef.current?.id;
+      notificationPostRef.current = null;
+      if (notificationPostId !== undefined) {
+        setPosts((current) => current.filter((post) => post.id !== notificationPostId));
+      }
+    }, []),
   );
 
   useEffect(() => {
@@ -524,28 +928,352 @@ export default function SocialScreen() {
     }
   }, [likingPostIds]);
 
-  const openComments = useCallback(async (post: SocialPost) => {
+  const openComments = useCallback(async (
+    post: SocialPost,
+    focusTarget?: { commentId: number; parentCommentId?: number },
+  ) => {
+    const requestId = ++commentLoadRequestId.current;
     setCommentPost(post);
     setComments([]);
+    commentsScrollOffsetRef.current = 0;
+    setNotificationFocusedCommentId(focusTarget?.commentId ?? null);
+    setNotificationFocusedRootCommentId(null);
     setCommentText("");
+    setReplyTarget(null);
+    setEditingComment(null);
+    setCommentsNextCursor(null);
+    setCommentsLoadingMore(false);
+    setCommentReplies({});
+    setExpandedCommentIds(new Set());
+    setReplyNextCursors({});
+    setReplyErrorCursors({});
+    setLoadingReplyIds(new Set());
+    setReplyErrors({});
     setCommentsLoading(true);
     try {
-      const response = await socialAPI.getComments(post.id);
-      setComments(extractApiResults<SocialComment>(response.data).filter((comment) => !blockedIds.has(comment.author.id)));
+      const targetRootCommentId = focusTarget?.parentCommentId ?? focusTarget?.commentId ?? null;
+      let commentCursor: string | null = null;
+      let loadedComments: SocialComment[] = [];
+      let targetRootFound = targetRootCommentId === null;
+
+      do {
+        const response = await socialAPI.getComments(post.id, commentCursor);
+        if (commentLoadRequestId.current !== requestId) return;
+        const page = response.data.data;
+        const knownCommentIds = new Set(loadedComments.map((comment) => comment.id));
+        loadedComments = [
+          ...loadedComments,
+          ...page.results.filter((comment) => (
+            !knownCommentIds.has(comment.id) && !blockedIds.has(comment.author.id)
+          )),
+        ];
+        setComments(loadedComments);
+        commentCursor = page.next_cursor ?? null;
+        targetRootFound = targetRootCommentId === null
+          || loadedComments.some((comment) => comment.id === targetRootCommentId);
+      } while (!targetRootFound && commentCursor !== null);
+
+      setCommentsNextCursor(commentCursor);
+
+      if (targetRootFound && targetRootCommentId !== null) {
+        setNotificationFocusedRootCommentId(targetRootCommentId);
+      } else if (focusTarget) {
+        Alert.alert(
+          "Comment unavailable",
+          "This comment could not be located. It may have been removed or the notification is missing its parent comment ID.",
+        );
+      }
+
+      if (
+        targetRootFound
+        && focusTarget?.parentCommentId != null
+        && targetRootCommentId !== null
+      ) {
+        let replyCursor: string | null = null;
+        let loadedReplies: SocialComment[] = [];
+        let targetReplyFound = false;
+
+        do {
+          const response = await socialAPI.getCommentReplies(targetRootCommentId, replyCursor);
+          if (commentLoadRequestId.current !== requestId) return;
+          const page = response.data.data;
+          const knownReplyIds = new Set(loadedReplies.map((reply) => reply.id));
+          loadedReplies = [
+            ...loadedReplies,
+            ...page.results.filter((reply) => !knownReplyIds.has(reply.id)),
+          ];
+          replyCursor = page.next_cursor ?? null;
+          targetReplyFound = loadedReplies.some((reply) => reply.id === focusTarget.commentId);
+        } while (!targetReplyFound && replyCursor !== null);
+
+        setCommentReplies((current) => ({ ...current, [targetRootCommentId]: loadedReplies }));
+        setReplyNextCursors((current) => ({ ...current, [targetRootCommentId]: replyCursor }));
+        setExpandedCommentIds(new Set([targetRootCommentId]));
+        if (!targetReplyFound) {
+          setNotificationFocusedCommentId(null);
+          Alert.alert("Comment unavailable", "This reply could not be found in the comment thread.");
+        }
+      }
     } catch (error) {
-      Alert.alert("Unable to load comments", getBackendErrorMessage(error));
+      if (commentLoadRequestId.current === requestId) {
+        Alert.alert(
+          focusTarget ? "Unable to open this comment" : "Unable to load comments",
+          getBackendErrorMessage(error),
+        );
+      }
     } finally {
-      setCommentsLoading(false);
+      if (commentLoadRequestId.current === requestId) setCommentsLoading(false);
     }
   }, [blockedIds]);
 
+  const scrollToFocusedComment = useCallback(() => {
+    const focusedComment = focusedCommentRowRef.current;
+    const viewport = commentsListViewportRef.current;
+    if (!focusedComment || !viewport) return;
+
+    focusedComment.measureInWindow((_, commentY) => {
+      viewport.measureInWindow((_, listY, _listWidth, listHeight) => {
+        const targetOffset = commentsScrollOffsetRef.current + commentY - listY - Math.min(80, listHeight * 0.2);
+        commentsListRef.current?.scrollToOffset({
+          offset: Math.max(0, targetOffset),
+          animated: false,
+        });
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (commentsLoading || notificationFocusedRootCommentId === null) return;
+    const index = comments.findIndex((comment) => comment.id === notificationFocusedRootCommentId);
+    if (index < 0) return;
+
+    const frame = requestAnimationFrame(() => {
+      commentsListRef.current?.scrollToIndex({
+        index,
+        animated: false,
+        viewPosition: 0.3,
+      });
+      requestAnimationFrame(scrollToFocusedComment);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [comments, commentsLoading, notificationFocusedRootCommentId, scrollToFocusedComment]);
+
+  const loadMoreComments = useCallback(async () => {
+    if (!commentPost || !commentsNextCursor || commentsLoadingMore) return;
+    const requestId = commentLoadRequestId.current;
+    const postId = commentPost.id;
+    setCommentsLoadingMore(true);
+    try {
+      const response = await socialAPI.getComments(postId, commentsNextCursor);
+      if (commentLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments((current) => {
+        const knownIds = new Set(current.map((comment) => comment.id));
+        return [
+          ...current,
+          ...page.results.filter((comment) => !knownIds.has(comment.id) && !blockedIds.has(comment.author.id)),
+        ];
+      });
+      setCommentsNextCursor(page.next_cursor ?? null);
+    } catch (error) {
+      if (commentLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load more comments", getBackendErrorMessage(error));
+      }
+    } finally {
+      if (commentLoadRequestId.current === requestId) setCommentsLoadingMore(false);
+    }
+  }, [blockedIds, commentPost, commentsLoadingMore, commentsNextCursor]);
+
+  const loadCommentReplies = useCallback(async (commentId: number, cursor?: string | null) => {
+    if (loadingReplyIdsRef.current.has(commentId)) return;
+    const requestId = commentLoadRequestId.current;
+    loadingReplyIdsRef.current.add(commentId);
+    setLoadingReplyIds((current) => new Set(current).add(commentId));
+    try {
+      const response = await socialAPI.getCommentReplies(commentId, cursor);
+      if (commentLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setCommentReplies((current) => {
+        const existing = current[commentId] ?? [];
+        const merged = new Map(existing.map((reply) => [reply.id, reply]));
+        for (const reply of page.results) merged.set(reply.id, reply);
+        return {
+          ...current,
+          [commentId]: [...merged.values()].sort((a, b) => a.id - b.id),
+        };
+      });
+      setReplyNextCursors((current) => ({ ...current, [commentId]: page.next_cursor ?? null }));
+      setReplyErrors((current) => {
+        const next = { ...current };
+        delete next[commentId];
+        return next;
+      });
+      setReplyErrorCursors((current) => {
+        const next = { ...current };
+        delete next[commentId];
+        return next;
+      });
+    } catch (error) {
+      if (commentLoadRequestId.current === requestId) {
+        setReplyErrors((current) => ({
+          ...current,
+          [commentId]: getBackendErrorMessage(error, "Unable to load replies."),
+        }));
+        setReplyErrorCursors((current) => ({ ...current, [commentId]: cursor ?? null }));
+      }
+    } finally {
+      loadingReplyIdsRef.current.delete(commentId);
+      setLoadingReplyIds((current) => {
+        const next = new Set(current);
+        next.delete(commentId);
+        return next;
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!notificationPostId) {
+      notificationOpenRequestRef.current = null;
+      return;
+    }
+
+    const postId = Number(notificationPostId);
+    if (!Number.isSafeInteger(postId) || postId <= 0) return;
+
+    const requestKey = `${postId}:${notificationTarget ?? 'post'}:${notificationCommentId ?? ''}:${notificationParentCommentId ?? ''}`;
+    if (notificationOpenRequestRef.current === requestKey) return;
+    notificationOpenRequestRef.current = requestKey;
+
+    const commentId = Number(notificationCommentId);
+    const parentCommentId = Number(notificationParentCommentId);
+    const focusTarget = Number.isSafeInteger(commentId) && commentId > 0
+      ? {
+          commentId,
+          ...(Number.isSafeInteger(parentCommentId) && parentCommentId > 0 ? { parentCommentId } : {}),
+        }
+      : undefined;
+
+    let active = true;
+    void socialAPI.getPost(postId).then((response) => {
+      if (!active) return;
+      const post = response.data.data;
+      notificationPostRef.current = post;
+      setPosts((current) => [
+        post,
+        ...current.filter((currentPost) => currentPost.id !== post.id),
+      ]);
+      setMyPostsVisible(false);
+      requestAnimationFrame(() => feedListRef.current?.scrollToOffset({ offset: 0, animated: false }));
+      if (notificationTarget === 'comments') {
+        void openComments(post, focusTarget);
+      } else {
+        setCommentPost(null);
+      }
+    }).catch((error) => {
+      if (active) {
+        Alert.alert('Unable to open notification', getBackendErrorMessage(error, 'This post could not be opened.'));
+      }
+    }).finally(() => {
+      if (active) {
+        router.setParams({
+          notificationPostId: undefined,
+          notificationCommentId: undefined,
+          notificationParentCommentId: undefined,
+          notificationTarget: undefined,
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      if (notificationOpenRequestRef.current === requestKey) {
+        notificationOpenRequestRef.current = null;
+      }
+    };
+  }, [notificationCommentId, notificationParentCommentId, notificationPostId, notificationTarget, openComments]);
+
+  const handleCommentChange = useCallback((value: string) => {
+    setCommentText(value);
+    const cursor = commentSelection?.start ?? value.length;
+    const beforeCursor = value.slice(0, cursor);
+    const match = beforeCursor.match(/(^|\s)@([A-Za-z0-9_.+-]*)$/);
+    if (match) {
+      setMentionQuery(match[2]);
+      setMentionStart(cursor - match[0].length + match[1].length);
+    } else {
+      setMentionQuery(null);
+      setMentionStart(null);
+    }
+  }, [commentSelection]);
+
+  const insertMention = useCallback((runner: ConnectionUser) => {
+    if (mentionStart === null) return;
+    const cursor = commentSelection?.start ?? commentText.length;
+    const token = `@${runner.username} `;
+    const nextText = `${commentText.slice(0, mentionStart)}${token}${commentText.slice(cursor)}`;
+    const nextCursor = mentionStart + token.length;
+    setCommentText(nextText);
+    setCommentSelection({ start: nextCursor, end: nextCursor });
+    setMentionQuery(null);
+    setMentionStart(null);
+    setMentionResults([]);
+  }, [commentSelection, commentText, mentionStart]);
+
+  const startEditingComment = useCallback((comment: SocialComment) => {
+    setEditingComment(comment);
+    setReplyTarget(null);
+    setCommentText(comment.body);
+    setCommentSelection({ start: comment.body.length, end: comment.body.length });
+    setMentionQuery(null);
+    setMentionStart(null);
+    setMentionResults([]);
+  }, []);
+
   const sendComment = useCallback(async () => {
     if (!commentPost || !commentText.trim() || sendingComment) return;
+    if (!editingComment && commentPost.comments_enabled === false) return;
     setSendingComment(true);
     try {
-      const response = await socialAPI.addComment(commentPost.id, commentText.trim());
+      if (editingComment) {
+        const response = await socialAPI.updateComment(editingComment.id, commentText.trim());
+        const updatedComment = response.data.data;
+        const updateComment = (comment: SocialComment) => comment.id === updatedComment.id ? updatedComment : comment;
+        setComments((current) => current.map(updateComment));
+        setCommentReplies((current) => Object.fromEntries(
+          Object.entries(current).map(([rootId, replies]) => [
+            Number(rootId),
+            replies.map(updateComment),
+          ]),
+        ));
+        setEditingComment(null);
+        setCommentText("");
+        setMentionQuery(null);
+        setMentionStart(null);
+        setMentionResults([]);
+        setCommentSelection(undefined);
+        return;
+      }
+      const parentComment = replyTarget?.root;
+      const response = await socialAPI.addComment(commentPost.id, commentText.trim(), parentComment?.id);
       const createdComment = response.data.data;
-      setComments((current) => [createdComment, ...current]);
+      if (parentComment) {
+        setComments((current) => current.map((comment) => comment.id === parentComment.id
+          ? { ...comment, reply_count: comment.reply_count + 1 }
+          : comment));
+        setExpandedCommentIds((current) => new Set(current).add(parentComment.id));
+        if (commentReplies[parentComment.id]) {
+          setCommentReplies((current) => ({
+            ...current,
+            [parentComment.id]: current[parentComment.id].some((reply) => reply.id === createdComment.id)
+              ? current[parentComment.id]
+              : [...current[parentComment.id], createdComment],
+          }));
+        } else {
+          void loadCommentReplies(parentComment.id);
+        }
+      } else {
+        setComments((current) => [createdComment, ...current]);
+      }
       setPosts((current) => current.map((post) => post.id === commentPost.id
         ? { ...post, comment_count: createdComment.comment_count ?? post.comment_count + 1 }
         : post));
@@ -556,12 +1284,15 @@ export default function SocialScreen() {
         comment_count: createdComment.comment_count ?? commentPost.comment_count + 1,
       });
       setCommentText("");
+      setReplyTarget(null);
+      setMentionQuery(null);
+      setCommentSelection(undefined);
     } catch (error) {
-      Alert.alert("Unable to add comment", getBackendErrorMessage(error));
+      Alert.alert(editingComment ? "Unable to update comment" : "Unable to add comment", getBackendErrorMessage(error));
     } finally {
       setSendingComment(false);
     }
-  }, [commentPost, commentText, sendingComment]);
+  }, [commentPost, commentReplies, commentText, editingComment, loadCommentReplies, replyTarget, sendingComment]);
 
   const toggleRunnerFollow = useCallback(async (runner: ConnectionUser) => {
     const shouldUnfollow = runner.relationship === "FOLLOWING" || runner.relationship === "REQUESTED";
@@ -588,8 +1319,7 @@ export default function SocialScreen() {
   }, []);
 
   const blockRunnerFromSearch = useCallback((runner: ConnectionUser) => {
-    setModerationTarget(null);
-    Alert.alert("Block runner?", `You and ${runner.full_name || runner.username} will no longer see each other in Connections.`, [
+    closeModeration(() => Alert.alert("Block runner?", `You and ${runner.full_name || runner.username} will no longer see each other in Connections.`, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Block",
@@ -602,18 +1332,41 @@ export default function SocialScreen() {
           }).catch((error) => Alert.alert("Unable to block runner", getBackendErrorMessage(error)));
         },
       },
-    ]);
-  }, []);
+    ]));
+  }, [closeModeration]);
 
   const reportComment = useCallback((comment: SocialComment, anchor: { x: number; y: number; width: number; height: number }) => openModeration(comment.author, "comment", "COMMENT", comment.id, anchor), [openModeration]);
   const deleteComment = useCallback((comment: SocialComment) => {
     const previousPost = [...posts, ...myPosts].find((post) => post.id === comment.post_id);
     if (!comment.can_delete || !previousPost) return;
-    const nextCount = Math.max(0, previousPost.comment_count - 1);
+    const parentId = comment.parent_id;
+    const removedCount = parentId === null ? 1 + comment.reply_count : 1;
+    const nextCount = Math.max(0, previousPost.comment_count - removedCount);
     const updateCount = (items: SocialPost[], count: number) => items.map((post) => post.id === comment.post_id
       ? { ...post, comment_count: count }
       : post);
-    setComments((current) => current.filter((item) => item.id !== comment.id));
+    if (parentId === null) {
+      setComments((current) => current.filter((item) => item.id !== comment.id));
+      setExpandedCommentIds((current) => {
+        const next = new Set(current);
+        next.delete(comment.id);
+        return next;
+      });
+      setCommentReplies((current) => {
+        const next = { ...current };
+        delete next[comment.id];
+        return next;
+      });
+      setReplyTarget((current) => current?.root.id === comment.id ? null : current);
+    } else {
+      setCommentReplies((current) => ({
+        ...current,
+        [parentId]: (current[parentId] ?? []).filter((item) => item.id !== comment.id),
+      }));
+      setComments((current) => current.map((item) => item.id === parentId
+        ? { ...item, reply_count: Math.max(0, item.reply_count - 1) }
+        : item));
+    }
     setPosts((current) => updateCount(current, nextCount));
     setMyPosts((current) => updateCount(current, nextCount));
     publishSocialPostPatch(comment.post_id, { comment_count: nextCount });
@@ -627,7 +1380,19 @@ export default function SocialScreen() {
           publishSocialPostPatch(comment.post_id, { comment_count: commentCount });
         }
       } catch (error) {
-        setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+        if (parentId === null) {
+          setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+        } else {
+          setCommentReplies((current) => ({
+            ...current,
+            [parentId]: (current[parentId] ?? []).some((item) => item.id === comment.id)
+              ? current[parentId]
+              : [...(current[parentId] ?? []), comment],
+          }));
+          setComments((current) => current.map((item) => item.id === parentId
+            ? { ...item, reply_count: item.reply_count + 1 }
+            : item));
+        }
         setPosts((current) => updateCount(current, previousPost.comment_count));
         setMyPosts((current) => updateCount(current, previousPost.comment_count));
         publishSocialPostPatch(comment.post_id, { comment_count: previousPost.comment_count });
@@ -640,16 +1405,111 @@ export default function SocialScreen() {
     anchor: { x: number; y: number; width: number; height: number },
   ) => {
     if (!comment.can_delete) {
-      reportComment(comment, anchor);
+      if (String(comment.author.id) !== String(user?.id)) reportComment(comment, anchor);
       return;
     }
-    Alert.alert("Comment options", "Choose an action for this comment.", [
-      { text: "Cancel", style: "cancel" },
-      { text: "Report comment", onPress: () => reportComment(comment, anchor) },
-      { text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) },
-    ]);
-  }, [deleteComment, reportComment]);
+    const buttons: AlertButton[] = [{ text: "Cancel", style: "cancel" }];
+    if (comment.can_edit) {
+      buttons.push({ text: "Edit comment", onPress: () => startEditingComment(comment) });
+    }
+    if (String(comment.author.id) !== String(user?.id)) {
+      buttons.push({ text: "Report comment", onPress: () => reportComment(comment, anchor) });
+    }
+    if (comment.can_delete) {
+      buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) });
+    }
+    Alert.alert("Comment options", "Choose an action for this comment.", buttons);
+  }, [deleteComment, reportComment, startEditingComment, user?.id]);
   const openPostActions = useCallback((post: SocialPost, anchor: { x: number; y: number; width: number; height: number }) => openModeration(post.author, "workout", "POST", post.id, anchor, post.is_mine, post), [openModeration]);
+
+  const startCommentReply = useCallback((comment: SocialComment, root: SocialComment = comment) => {
+    setEditingComment(null);
+    setReplyTarget({ root, username: comment.author.username });
+    setCommentText(root.id === comment.id ? "" : `@${comment.author.username} `);
+    setMentionQuery(null);
+    setMentionStart(null);
+    setCommentSelection(undefined);
+  }, []);
+
+  const handleCommentLikeChanged = useCallback((commentId: number, liked: boolean, likeCount: number) => {
+    const updateLike = (comment: SocialComment) => comment.id === commentId
+      ? { ...comment, liked_by_me: liked, like_count: likeCount }
+      : comment;
+    setComments((current) => current.map(updateLike));
+    setCommentReplies((current) => Object.fromEntries(
+      Object.entries(current).map(([rootId, replies]) => [
+        Number(rootId),
+        replies.map(updateLike),
+      ]),
+    ));
+  }, []);
+
+  const renderCommentRow = useCallback((item: SocialComment, root?: SocialComment) => (
+    <View
+      ref={item.id === notificationFocusedCommentId ? focusedCommentRowRef : undefined}
+      onLayout={item.id === notificationFocusedCommentId ? scrollToFocusedComment : undefined}
+      style={[
+        styles.commentRow,
+        root && styles.replyCommentRow,
+        item.id === notificationFocusedCommentId && {
+          borderColor: colors.primary,
+          borderRadius: 14,
+          borderWidth: 2,
+          padding: 6,
+        },
+      ]}
+    >
+      <Avatar name={item.author.full_name || item.author.username} imageUrl={item.author.avatar_url || undefined} size={34} />
+      <View style={[styles.commentBubble, { backgroundColor: colors.surface }]}>
+        <View style={styles.commentHeader}>
+          <Text style={[styles.commentAuthor, { color: colors.text }]}>{item.author.full_name || item.author.username}</Text>
+          <AnchoredMoreButton label="Comment options" size={16} color={colors.textTertiary} onPress={(anchor) => openCommentActions(item, anchor)} />
+        </View>
+        <Text style={[styles.commentBody, { color: colors.textSecondary }]}>
+          {item.body.split(/(@[A-Za-z0-9_.+-]+)/g).map((part, index) => {
+            const mention = item.mentions?.find((entry) => part.toLowerCase() === `@${entry.username}`.toLowerCase());
+            const mentionedRunnerId = mention?.user_id ?? mentionProfiles.get(part.slice(1).toLowerCase());
+            return mentionedRunnerId ? (
+              <Text
+                key={`${mentionedRunnerId}-${index}`}
+                accessibilityRole="link"
+                accessibilityLabel={`Open ${part.slice(1)}'s runner profile`}
+                onPress={() => router.push({ pathname: "/(app)/runner/[id]", params: { id: String(mentionedRunnerId) } })}
+                style={[styles.commentBodyText, { color: colors.primary, fontWeight: "700" }]}
+              >
+                {part}
+              </Text>
+            ) : <Text key={`body-${index}`} style={styles.commentBodyText}>{part}</Text>;
+          })}
+        </Text>
+        <View style={styles.commentActions}>
+          {commentPost?.comments_enabled !== false ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={`Reply to ${item.author.username}`}
+              onPress={() => startCommentReply(item, root ?? item)}
+              style={styles.commentActionButton}
+            >
+              <Text style={[styles.commentActionText, { color: colors.textSecondary }]}>Reply</Text>
+            </TouchableOpacity>
+          ) : null}
+          {item.can_edit ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Edit comment"
+              onPress={() => startEditingComment(item)}
+              style={styles.commentActionButton}
+            >
+              <Text style={[styles.commentActionText, { color: colors.textSecondary }]}>Edit</Text>
+            </TouchableOpacity>
+          ) : String(item.author.id) !== String(user?.id) && !reportedCommentIds.has(item.id) ? (
+            <AnchoredCommentReportButton colors={colors} onPress={(anchor) => reportComment(item, anchor)} />
+          ) : null}
+        </View>
+      </View>
+      <CommentLikeButton comment={item} colors={colors} onChanged={handleCommentLikeChanged} />
+    </View>
+  ), [colors, commentPost?.comments_enabled, focusedCommentRowRef, handleCommentLikeChanged, mentionProfiles, notificationFocusedCommentId, openCommentActions, reportedCommentIds, reportComment, scrollToFocusedComment, startCommentReply, startEditingComment, user?.id]);
 
   const renderRunner = useCallback(({ item }: { item: ConnectionUser }) => {
     const isFollowing = item.relationship === "FOLLOWING";
@@ -665,8 +1525,8 @@ export default function SocialScreen() {
         >
           <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
           <View style={styles.runnerInfo}>
-            <Text style={[styles.authorName, { color: colors.text }]} numberOfLines={1}>{item.full_name || item.username}</Text>
-            <Text style={[styles.username, { color: colors.textSecondary }]} numberOfLines={1}>@{item.username}</Text>
+            <Text style={[styles.authorName, { color: colors.text }]}>{item.full_name || item.username}</Text>
+            <Text style={[styles.username, { color: colors.textSecondary }]}>@{item.username}</Text>
             {item.mutual_count ? <Text style={[styles.mutualText, { color: colors.textTertiary }]}>{item.mutual_count} mutual connections</Text> : null}
           </View>
         </TouchableOpacity>
@@ -696,7 +1556,7 @@ export default function SocialScreen() {
       isLiking={likingPostIds.has(item.id)}
       onLike={() => void handleLike(item)}
       onComments={() => void openComments(item)}
-      onDetails={() => void openWorkoutDetails(item)}
+      onDetails={(anchor) => void openWorkoutDetails(item, anchor)}
       onShare={() => void sharePost(item)}
       onMore={(anchor) => openPostActions(item, anchor)}
       onAuthorPress={() => router.push({ pathname: "/(app)/runner/[id]", params: { id: String(item.author.id) } })}
@@ -706,6 +1566,7 @@ export default function SocialScreen() {
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={[styles.screen, { backgroundColor: colors.background }]}>
       <FlatList
+        ref={feedListRef}
         data={posts}
         keyExtractor={(item) => String(item.id)}
         renderItem={renderPost}
@@ -865,9 +1726,11 @@ export default function SocialScreen() {
         </SafeAreaView>
       </Modal>
 
-      <Modal
+      <OriginZoomModal
         visible={detailsPost !== null}
-        animationType="slide"
+        transparent
+        launchOrigin={detailsLaunchOrigin}
+        onExitComplete={() => setDetailsLaunchOrigin(undefined)}
         onRequestClose={closeWorkoutDetails}
       >
         <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
@@ -877,7 +1740,16 @@ export default function SocialScreen() {
             </TouchableOpacity>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Workout details</Text>
             {workoutDetailSegments.length > 0 ? (
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Open split details" onPress={() => setWorkoutBreakdownVisible(true)} style={styles.modalBack}>
+              <TouchableOpacity
+                ref={workoutBreakdownButtonRef}
+                accessibilityRole="button"
+                accessibilityLabel="Open split details"
+                onPress={() => launchFromView(workoutBreakdownButtonRef.current, (launchOrigin) => {
+                  setWorkoutBreakdownLaunchOrigin(launchOrigin);
+                  setWorkoutBreakdownVisible(true);
+                })}
+                style={styles.modalBack}
+              >
                 <Feather name="list" size={19} color={colors.primary} />
               </TouchableOpacity>
             ) : <View style={styles.modalBack} />}
@@ -961,7 +1833,7 @@ export default function SocialScreen() {
             </ScrollView>
           ) : null}
         </SafeAreaView>
-      </Modal>
+      </OriginZoomModal>
       <ActivitySplitsModal
         visible={workoutBreakdownVisible}
         loading={false}
@@ -970,8 +1842,11 @@ export default function SocialScreen() {
         laps={[]}
         extraSplits={[]}
         distanceUnit={distanceUnit}
+        transparent
+        launchOrigin={workoutBreakdownLaunchOrigin}
         onClose={() => setWorkoutBreakdownVisible(false)}
         onRetry={() => {}}
+        onExitComplete={() => setWorkoutBreakdownLaunchOrigin(undefined)}
       />
 
       <Modal
@@ -992,58 +1867,184 @@ export default function SocialScreen() {
             <Text style={[styles.modalTitle, { color: colors.text }]}>Comments</Text>
             <View style={styles.modalBack} />
           </View>
-          {commentsLoading ? <ActivityIndicator style={styles.searchLoader} color={colors.primary} /> : null}
-          <FlatList
-            style={styles.commentsList}
-            data={comments}
-            keyExtractor={(item) => String(item.id)}
-            contentContainerStyle={styles.commentList}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
-            renderItem={({ item }) => (
-              <View style={styles.commentRow}>
-                <Avatar name={item.author.full_name || item.author.username} imageUrl={item.author.avatar_url || undefined} size={34} />
-                <View style={[styles.commentBubble, { backgroundColor: colors.surface }]}>
-                  <View style={styles.commentHeader}>
-                    <Text style={[styles.commentAuthor, { color: colors.text }]}>{item.author.full_name || item.author.username}</Text>
-                    <AnchoredMoreButton label="Comment options" size={16} color={colors.textTertiary} onPress={(anchor) => openCommentActions(item, anchor)} />
+          <View ref={commentsListViewportRef} style={{ flex: 1 }}>
+            {commentsLoading ? <ActivityIndicator style={styles.searchLoader} color={colors.primary} /> : null}
+            <FlatList
+              ref={commentsListRef}
+              style={styles.commentsList}
+              data={comments}
+              keyExtractor={(item) => String(item.id)}
+              onScrollToIndexFailed={({ index, averageItemLength }) => {
+                commentsListRef.current?.scrollToOffset({
+                  offset: averageItemLength * index,
+                  animated: false,
+                });
+              }}
+              onScroll={(event) => {
+                commentsScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+              }}
+              scrollEventThrottle={16}
+              contentContainerStyle={styles.commentList}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+              renderItem={({ item }) => {
+                const expanded = expandedCommentIds.has(item.id);
+                const replies = commentReplies[item.id] ?? [];
+                const replyCount = item.reply_count;
+                return (
+                  <View style={styles.commentThread}>
+                    {renderCommentRow(item)}
+                    {replyCount > 0 || expanded ? (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded }}
+                        onPress={() => {
+                          if (expanded) {
+                            setExpandedCommentIds((current) => {
+                              const next = new Set(current);
+                              next.delete(item.id);
+                              return next;
+                            });
+                          } else {
+                            setExpandedCommentIds((current) => new Set(current).add(item.id));
+                            if (commentReplies[item.id] === undefined) void loadCommentReplies(item.id);
+                          }
+                        }}
+                        style={styles.replyToggle}
+                      >
+                        <Text style={[styles.commentActionText, { color: colors.primary }]}>
+                          {expanded ? "Hide replies" : `View ${replyCount} ${replyCount === 1 ? "reply" : "replies"}`}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {expanded ? (
+                      <View>
+                        {replies.map((reply) => (
+                          <View key={reply.id}>{renderCommentRow(reply, item)}</View>
+                        ))}
+                        {loadingReplyIds.has(item.id) ? (
+                          <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
+                        ) : null}
+                        {replyErrors[item.id] ? (
+                          <TouchableOpacity onPress={() => void loadCommentReplies(item.id, replyErrorCursors[item.id])} style={styles.replyToggle}>
+                            <Text style={[styles.commentActionText, { color: "#E5484D" }]}>
+                              {replyErrors[item.id]} Tap to retry.
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {replyNextCursors[item.id] ? (
+                          <TouchableOpacity
+                            disabled={loadingReplyIds.has(item.id)}
+                            onPress={() => void loadCommentReplies(item.id, replyNextCursors[item.id])}
+                            style={styles.replyToggle}
+                          >
+                            <Text style={[styles.commentActionText, { color: colors.primary }]}>View more replies</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    ) : null}
                   </View>
-                  <Text style={[styles.commentBody, { color: colors.textSecondary }]}>{item.body}</Text>
+                );
+              }}
+              ListEmptyComponent={!commentsLoading ? (
+                <Text style={[styles.emptyCopy, { color: colors.textSecondary }]}>No comments yet. Start the conversation.</Text>
+              ) : null}
+              ListFooterComponent={commentsLoadingMore ? (
+                <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
+              ) : commentsNextCursor ? (
+                <TouchableOpacity onPress={() => void loadMoreComments()} style={styles.replyToggle}>
+                  <Text style={[styles.commentActionText, { color: colors.primary }]}>Load more comments</Text>
+                </TouchableOpacity>
+              ) : null}
+            />
+          </View>
+          {mentionQuery !== null && mentionQuery.length > 0 ? (
+            <View style={[styles.mentionSuggestions, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              {mentionLoading ? <ActivityIndicator size="small" color={colors.primary} style={styles.mentionLoader} /> : mentionResults.length ? mentionResults.slice(0, 5).map((runner) => (
+                <View key={runner.id} style={[styles.mentionSuggestion, { borderBottomColor: colors.border }]}>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Insert @${runner.username} in comment`}
+                    onPress={() => insertMention(runner)}
+                    style={styles.mentionSuggestionIdentity}
+                  >
+                    <Avatar name={runner.full_name || runner.username} imageUrl={runner.avatar_url || undefined} size={30} />
+                    <View style={styles.mentionSuggestionCopy}>
+                      <Text style={[styles.mentionSuggestionName, { color: colors.text }]} numberOfLines={1}>{runner.full_name || runner.username}</Text>
+                      <Text style={[styles.mentionSuggestionUsername, { color: colors.textSecondary }]} numberOfLines={1}>@{runner.username}</Text>
+                    </View>
+                  </TouchableOpacity>
                 </View>
-              </View>
-            )}
-            ListEmptyComponent={!commentsLoading ? (
-              <Text style={[styles.emptyCopy, { color: colors.textSecondary }]}>No comments yet. Start the conversation.</Text>
-            ) : null}
-          />
+              )) : <Text style={[styles.mentionEmpty, { color: colors.textSecondary }]}>No runners found.</Text>}
+            </View>
+          ) : null}
+          {editingComment ? (
+            <View style={[styles.replyingContext, { borderTopColor: colors.border }]}>
+              <Text style={[styles.replyingText, { color: colors.textSecondary }]}>Editing your comment</Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Cancel comment edit"
+                onPress={() => {
+                  setEditingComment(null);
+                  setCommentText("");
+                  setMentionQuery(null);
+                  setMentionStart(null);
+                  setMentionResults([]);
+                  setCommentSelection(undefined);
+                }}
+              >
+                <Feather name="x-circle" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          ) : replyTarget ? (
+            <View style={[styles.replyingContext, { borderTopColor: colors.border }]}>
+              <Text style={[styles.replyingText, { color: colors.textSecondary }]}>Replying to @{replyTarget.username}</Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Cancel reply"
+                onPress={() => setReplyTarget(null)}
+              >
+                <Feather name="x-circle" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          ) : null}
           <View style={[styles.commentComposer, { borderTopColor: colors.border, paddingBottom: 8 }]}>
             <TextInput
               value={commentText}
-              onChangeText={setCommentText}
-              placeholder="Write a comment..."
+              onChangeText={handleCommentChange}
+              onSelectionChange={(event) => setCommentSelection(event.nativeEvent.selection)}
+              selection={commentSelection}
+              placeholder={editingComment
+                ? "Edit your comment..."
+                : commentPost?.comments_enabled === false
+                ? "Comments are turned off for this post."
+                : replyTarget ? "Write a reply..." : "Write a comment..."}
               placeholderTextColor={colors.textTertiary}
               style={[styles.commentInput, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
-              maxLength={2000}
+              maxLength={2200}
               multiline
+              editable={editingComment !== null || commentPost?.comments_enabled !== false}
             />
             <TouchableOpacity
               accessibilityRole="button"
-              accessibilityLabel="Send comment"
-              disabled={!commentText.trim() || sendingComment}
+              accessibilityLabel={editingComment ? "Save comment" : replyTarget ? "Send reply" : "Send comment"}
+              disabled={!commentText.trim() || sendingComment || (commentPost?.comments_enabled === false && editingComment === null)}
               onPress={() => void sendComment()}
-              style={[styles.sendButton, { backgroundColor: colors.primary, opacity: !commentText.trim() || sendingComment ? 0.55 : 1 }]}
+              style={[styles.sendButton, { backgroundColor: colors.primary, opacity: !commentText.trim() || sendingComment || (commentPost?.comments_enabled === false && editingComment === null) ? 0.55 : 1 }]}
             >
-              {sendingComment ? <ActivityIndicator size="small" color={colors.primaryText} /> : <Feather name="send" size={17} color={colors.primaryText} />}
+              {sendingComment ? <ActivityIndicator size="small" color={colors.primaryText} /> : <Feather name={editingComment ? "check" : "send"} size={17} color={colors.primaryText} />}
             </TouchableOpacity>
           </View>
           </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
 
-      <Modal
+      <OriginZoomModal
         visible={editingPost !== null}
-        animationType="slide"
+        transparent
+        launchOrigin={editPostLaunchOrigin}
+        onExitComplete={() => setEditPostLaunchOrigin(undefined)}
         onRequestClose={() => setEditingPost(null)}
       >
         <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
@@ -1123,36 +2124,93 @@ export default function SocialScreen() {
           </ScrollView>
           </KeyboardAvoidingView>
         </SafeAreaView>
-      </Modal>
+      </OriginZoomModal>
 
       <OriginZoomModal
+        visible={deleteConfirmationVisible}
+        transparent
+        launchOrigin={pendingDeletePost?.launchOrigin}
+        onExitComplete={() => setPendingDeletePost(null)}
+        onRequestClose={() => setDeleteConfirmationVisible(false)}
+      >
+        <SafeAreaView edges={["top", "bottom", "left", "right"]} style={[styles.deleteConfirmationOverlay, { backgroundColor: "rgba(0,0,0,0.58)" }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel delete confirmation"
+            onPress={() => setDeleteConfirmationVisible(false)}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[styles.deleteConfirmationCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.deleteConfirmationTitle, { color: colors.text }]}>Delete post?</Text>
+            <Text style={[styles.deleteConfirmationMessage, { color: colors.textSecondary }]}>
+              This removes the post from Connections and My Posts. The workout will remain in your history.
+            </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={deletePostBusy}
+              onPress={() => void confirmDeleteOwnPost()}
+              style={[styles.deleteConfirmationAction, { backgroundColor: "#E5484D", opacity: deletePostBusy ? 0.6 : 1 }]}
+            >
+              {deletePostBusy
+                ? <ActivityIndicator size="small" color="#FFFFFF" />
+                : <Text style={styles.deleteConfirmationActionText}>Delete post</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={deletePostBusy}
+              onPress={() => setDeleteConfirmationVisible(false)}
+              style={[styles.deleteConfirmationCancel, { backgroundColor: colors.background, borderColor: colors.border }]}
+            >
+              <Text style={[styles.deleteConfirmationCancelText, { color: colors.text }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      </OriginZoomModal>
+
+      <Modal
         visible={moderationTarget !== null}
         transparent
-        launchOrigin={moderationTarget?.anchor}
-        onRequestClose={() => setModerationTarget(null)}
+        animationType="none"
+        statusBarTranslucent
+        onShow={() => {
+          moderationModalShownRef.current = true;
+          animateModerationIn();
+        }}
+        onRequestClose={() => closeModeration()}
       >
         <KeyboardAvoidingView
           style={styles.moderationKeyboardAvoiding}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
           keyboardVerticalOffset={0}
         >
-        <View
-          style={styles.moderationOverlay}
-          onLayout={(event) => setModerationViewportHeight(event.nativeEvent.layout.height)}
+        <Reanimated.View
+          style={[styles.moderationOverlay, moderationBackdropStyle]}
         >
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setModerationTarget(null)} accessibilityLabel="Close options" />
+          <Pressable
+            style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
+            onPress={() => closeModeration()}
+            accessibilityLabel="Close options"
+          />
           {moderationTarget ? (
-            <View
+            <Reanimated.View
+              onLayout={(event) => {
+                moderationPopoverBoundsRef.current = {
+                  width: event.nativeEvent.layout.width,
+                  height: event.nativeEvent.layout.height,
+                };
+                if (moderationModalShownRef.current) animateModerationIn();
+              }}
               style={[
                 styles.moderationPopover,
                 {
-                  width: Math.min(windowWidth - 24, 276),
-                  top: Math.max(8, Math.min(moderationTarget.anchor.y + moderationTarget.anchor.height + 6, (moderationViewportHeight || windowHeight) - (moderationTarget.step === "report" ? 450 : 236))),
-                  right: Math.max(12, windowWidth - moderationTarget.anchor.x - moderationTarget.anchor.width),
-                  maxHeight: (moderationViewportHeight || windowHeight) - Math.max(8, Math.min(moderationTarget.anchor.y + moderationTarget.anchor.height + 6, (moderationViewportHeight || windowHeight) - (moderationTarget.step === "report" ? 450 : 236))) - 12,
+                  left: moderationPopoverPosition.left,
+                  top: moderationPopoverPosition.top,
+                  width: moderationPopoverPosition.width,
+                  maxHeight: moderationPopoverPosition.maxHeight,
                   backgroundColor: colors.surface,
                   borderColor: colors.border,
                 },
+                moderationAnimatedStyle,
               ]}
             >
               <View style={styles.moderationHeading}>
@@ -1178,71 +2236,126 @@ export default function SocialScreen() {
                 showsVerticalScrollIndicator={false}
               >
               {moderationTarget.step === "actions" ? (
-                moderationTarget.isOwnPost ? (
-                  <>
-                    {moderationTarget.post ? (
+                <>
+                  {moderationTarget.post ? (
+                    <>
                       <TouchableOpacity
-                        style={[styles.moderationAction, { borderColor: colors.border }]}
-                        onPress={() => openEditPost(moderationTarget.post!)}
-                      >
-                        <Feather name="edit-2" size={16} color={colors.primary} />
-                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Edit post</Text>
-                        <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                      </TouchableOpacity>
-                    ) : null}
-                    <TouchableOpacity
-                      style={[styles.moderationAction, { borderColor: colors.border }]}
-                      onPress={() => {
-                        if (moderationTarget.post) void updateWorkoutAudience(moderationTarget.post);
-                      }}
-                    >
-                      <Feather name="share" size={16} color={colors.primary} />
-                      <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
-                      <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.moderationAction, { borderColor: colors.border }]}
-                      onPress={() => deleteOwnPost(moderationTarget.targetId)}
-                    >
-                      <Feather name="trash-2" size={16} color="#E5484D" />
-                      <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Delete post</Text>
-                      <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <>
-                    {moderationTarget.kind === "runner" ? (
-                      <TouchableOpacity
-                        style={[styles.moderationAction, { borderColor: colors.border }]}
-                        onPress={() => blockRunnerFromSearch(moderationTarget.user)}
-                      >
-                        <Feather name="user-x" size={16} color="#E5484D" />
-                        <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Block runner</Text>
-                        <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                      </TouchableOpacity>
-                    ) : null}
-                    {moderationTarget.kind === "workout"
-                      && !moderationTarget.post?.is_mine ? (
-                      <TouchableOpacity
-                        style={[styles.moderationAction, { borderColor: colors.border }]}
+                        ref={postDetailsActionRef}
+                        style={styles.moderationAction}
                         onPress={() => {
                           const post = moderationTarget.post;
-                          setModerationTarget(null);
-                          if (post) void sharePost(post);
+                          if (!post) return;
+                          launchFromView(postDetailsActionRef.current, (launchOrigin) => {
+                            pendingMenuTransitionRef.current = { kind: "details", post, launchOrigin };
+                            closeModeration(handleModerationExitComplete);
+                          });
                         }}
                       >
-                        <Feather name="share" size={16} color={colors.primary} />
-                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
-                        <Feather name="chevron-right" size={16} color={colors.textTertiary} />
+                        <Feather name="activity" size={17} color={colors.textSecondary} />
+                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Post details</Text>
                       </TouchableOpacity>
-                    ) : null}
-                    <TouchableOpacity style={[styles.moderationAction, { borderColor: colors.border }]} onPress={() => { setModerationError(null); setModerationSuccessMessage(null); setModerationTarget((current) => current ? { ...current, step: "report" } : null); }}>
-                      <Feather name="flag" size={16} color={colors.textSecondary} />
-                      <Text style={[styles.moderationActionText, { color: colors.text }]}>Report {moderationTarget.kind === "runner" ? "runner" : moderationTarget.kind}</Text>
-                      <Feather name="chevron-right" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                  </>
-                )
+                      <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                    </>
+                  ) : null}
+                  {moderationTarget.isOwnPost ? (
+                    <>
+                      {moderationTarget.post ? (
+                        <>
+                          <TouchableOpacity
+                            ref={editPostActionRef}
+                            style={styles.moderationAction}
+                            onPress={() => {
+                              const post = moderationTarget.post;
+                              if (!post) return;
+                              launchFromView(editPostActionRef.current, (launchOrigin) => {
+                                pendingMenuTransitionRef.current = { kind: "edit", post, launchOrigin };
+                                closeModeration(handleModerationExitComplete);
+                              });
+                            }}
+                          >
+                            <Feather name="edit-2" size={17} color={colors.textSecondary} />
+                            <Text style={[styles.moderationActionText, { color: colors.text }]}>Edit post</Text>
+                          </TouchableOpacity>
+                          <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                        </>
+                      ) : null}
+                      <TouchableOpacity
+                        style={styles.moderationAction}
+                        onPress={() => {
+                          if (moderationTarget.post) void updateWorkoutAudience(moderationTarget.post);
+                        }}
+                      >
+                        <Feather name="share" size={17} color={colors.textSecondary} />
+                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
+                      </TouchableOpacity>
+                      <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                      <TouchableOpacity
+                        ref={deletePostActionRef}
+                        style={styles.moderationAction}
+                        onPress={() => launchFromView(deletePostActionRef.current, (launchOrigin) => {
+                          pendingMenuTransitionRef.current = {
+                            kind: "delete",
+                            postId: moderationTarget.targetId,
+                            launchOrigin,
+                          };
+                          closeModeration(handleModerationExitComplete);
+                        })}
+                      >
+                        <Feather name="trash-2" size={17} color="#E5484D" />
+                        <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Delete post</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      {moderationTarget.kind === "runner" ? (
+                        <>
+                          <TouchableOpacity
+                            style={styles.moderationAction}
+                            onPress={() => blockRunnerFromSearch(moderationTarget.user)}
+                          >
+                            <Feather name="user-x" size={17} color="#E5484D" />
+                            <Text style={[styles.moderationActionText, { color: "#E5484D" }]}>Block runner</Text>
+                          </TouchableOpacity>
+                          <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                        </>
+                      ) : null}
+                      {moderationTarget.kind === "workout" && !moderationTarget.post?.is_mine ? (
+                        <>
+                          <TouchableOpacity
+                            style={styles.moderationAction}
+                            onPress={() => {
+                              const post = moderationTarget.post;
+                              if (!post) return;
+                              pendingMenuTransitionRef.current = { kind: "share", post };
+                              closeModeration(handleModerationExitComplete);
+                            }}
+                          >
+                            <Feather name="share" size={17} color={colors.textSecondary} />
+                            <Text style={[styles.moderationActionText, { color: colors.text }]}>Share the workout</Text>
+                          </TouchableOpacity>
+                          <View style={[styles.moderationDivider, { backgroundColor: colors.border }]} />
+                        </>
+                      ) : null}
+                      <TouchableOpacity
+                        ref={reportPostActionRef}
+                        style={styles.moderationAction}
+                        onPress={() => launchFromView(reportPostActionRef.current, (launchOrigin) => {
+                          setModerationError(null);
+                          setModerationSuccessMessage(null);
+                          pendingMenuTransitionRef.current = {
+                            kind: "report",
+                            target: moderationTarget,
+                            launchOrigin,
+                          };
+                          closeModeration(handleModerationExitComplete);
+                        })}
+                      >
+                        <Feather name="flag" size={17} color={colors.textSecondary} />
+                        <Text style={[styles.moderationActionText, { color: colors.text }]}>Report {moderationTarget.kind === "runner" ? "runner" : moderationTarget.kind}</Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
+                </>
               ) : moderationTarget.step === "report" ? (
                 <>
                   <Text style={[styles.moderationSectionLabel, { color: colors.textSecondary }]}>Choose a reason</Text>
@@ -1274,17 +2387,17 @@ export default function SocialScreen() {
               ) : (
                 <>
                   <Text style={[styles.moderationBody, { color: colors.textSecondary }]}>{moderationSuccessMessage || "Thanks. Your report was sent privately to the moderation team."}</Text>
-                  <TouchableOpacity onPress={() => setModerationTarget(null)} style={[styles.moderationPrimary, { backgroundColor: colors.primary }]}>
+                  <TouchableOpacity onPress={() => closeModeration()} style={[styles.moderationPrimary, { backgroundColor: colors.primary }]}>
                     <Text style={[styles.moderationPrimaryText, { color: colors.primaryText }]}>Done</Text>
                   </TouchableOpacity>
                 </>
               )}
               </ScrollView>
-            </View>
+            </Reanimated.View>
           ) : null}
-        </View>
+        </Reanimated.View>
         </KeyboardAvoidingView>
-      </OriginZoomModal>
+      </Modal>
       <Modal
         visible={themedMessage !== null}
         transparent
@@ -1308,13 +2421,13 @@ export default function SocialScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  connectionsFeedContent: { paddingHorizontal: 4, paddingBottom: 12, flexGrow: 1 },
+  connectionsFeedContent: { paddingHorizontal: 4, paddingBottom: 120, flexGrow: 1 },
   feedContent: { paddingHorizontal: 16, paddingBottom: 12, flexGrow: 1 },
   feedHeader: { minHeight: 66, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 },
   feedTitle: { fontSize: 28, lineHeight: 34, fontWeight: "800" },
   findButton: { width: 44, height: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  authorName: { fontSize: 13, fontWeight: "700" },
-  username: { fontSize: 10, marginTop: 1 },
+  authorName: { flexShrink: 1, minWidth: 0, fontSize: 13, fontWeight: "700" },
+  username: { flexShrink: 1, minWidth: 0, fontSize: 10, marginTop: 1 },
   actionLinkText: { fontSize: 10, fontWeight: "500" },
   emptyState: { flex: 1, minHeight: 310, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 },
   emptyTitle: { fontSize: 17, fontWeight: "700", marginTop: 14, textAlign: "center" },
@@ -1354,12 +2467,30 @@ const styles = StyleSheet.create({
   followButtonText: { fontSize: 12, fontWeight: "700" },
   commentList: { padding: 16, flexGrow: 1 },
   commentsList: { flex: 1 },
-  commentRow: { flexDirection: "row", alignItems: "flex-start", gap: 9, marginBottom: 12 },
-  commentBubble: { flex: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9 },
-  commentHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  commentAuthor: { fontSize: 12, fontWeight: "700" },
-  commentBody: { fontSize: 13, lineHeight: 18, marginTop: 3 },
+  commentThread: { width: "100%" },
+  commentRow: { width: "100%", flexDirection: "row", alignItems: "flex-start", gap: 9, marginBottom: 12 },
+  replyCommentRow: { width: "auto", marginLeft: 40 },
+  commentBubble: { flex: 1, flexShrink: 1, minWidth: 0, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9 },
+  commentHeader: { minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  commentAuthor: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, fontWeight: "700" },
+  commentBody: { flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 18, marginTop: 3 },
+  commentBodyText: { fontSize: 13, lineHeight: 18 },
+  commentActions: { flexDirection: "row", alignItems: "center", gap: 14, marginTop: 4 },
+  commentActionButton: { minHeight: 24, justifyContent: "center", paddingHorizontal: 2 },
+  commentActionText: { fontSize: 12, fontWeight: "600" },
+  replyToggle: { alignSelf: "flex-start", marginLeft: 46, paddingVertical: 4 },
+  replyLoader: { alignSelf: "flex-start", marginVertical: 8, marginLeft: 46 },
+  replyingContext: { minHeight: 36, paddingHorizontal: 16, paddingTop: 8, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderTopWidth: StyleSheet.hairlineWidth },
+  replyingText: { flexShrink: 1, fontSize: 12 },
   commentComposer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingTop: 10, flexDirection: "row", alignItems: "flex-end", gap: 8 },
+  mentionSuggestions: { marginHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, overflow: "hidden", maxHeight: 220 },
+  mentionLoader: { padding: 14 },
+  mentionSuggestion: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  mentionSuggestionIdentity: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9 },
+  mentionSuggestionCopy: { flex: 1, minWidth: 0 },
+  mentionSuggestionName: { fontSize: 12, fontWeight: "700" },
+  mentionSuggestionUsername: { fontSize: 10, marginTop: 2 },
+  mentionEmpty: { padding: 12, fontSize: 12 },
   detailsContent: { padding: 12, paddingBottom: 24, gap: 10 },
   detailsHero: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, padding: 11 },
   detailsHeroTop: { flexDirection: "row", alignItems: "center", gap: 9 },
@@ -1379,8 +2510,8 @@ const styles = StyleSheet.create({
   detailsCaption: { fontSize: 14, lineHeight: 20 },
   detailsLoadError: { fontSize: 12, lineHeight: 17 },
   moderationKeyboardAvoiding: { flex: 1 },
-  moderationOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.12)" },
-  moderationPopover: { position: "absolute", minHeight: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 12, shadowColor: "#000", shadowOpacity: 0.25, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 18 },
+  moderationOverlay: { flex: 1 },
+  moderationPopover: { position: "absolute", minHeight: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 6, shadowColor: "#000000", shadowOpacity: 0.2, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 18 },
   moderationContentScroll: { flexGrow: 0, flexShrink: 1, maxHeight: "100%" },
   moderationContent: { flexGrow: 0 },
   moderationHeading: { flexDirection: "row", alignItems: "center", marginBottom: 10, gap: 9 },
@@ -1388,8 +2519,9 @@ const styles = StyleSheet.create({
   moderationHeadingText: { flex: 1 },
   moderationTitle: { fontSize: 14, fontWeight: "800" },
   moderationSubtitle: { fontSize: 11, marginTop: 2 },
-  moderationAction: { minHeight: 42, borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", gap: 9, marginTop: 7 },
-  moderationActionText: { flex: 1, fontSize: 12, fontWeight: "600" },
+  moderationAction: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, borderRadius: 9 },
+  moderationActionText: { flex: 1, fontSize: 14, fontWeight: "600" },
+  moderationDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: 8, marginVertical: 4 },
   moderationSectionLabel: { fontSize: 11, fontWeight: "600", marginBottom: 4 },
   moderationReasonList: { maxHeight: 206 },
   moderationReasonRow: { minHeight: 34, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
@@ -1401,6 +2533,14 @@ const styles = StyleSheet.create({
   moderationPrimaryText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   moderationCancel: { minHeight: 32, alignItems: "center", justifyContent: "center" },
   moderationCancelText: { fontSize: 12, fontWeight: "600" },
+  deleteConfirmationOverlay: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 },
+  deleteConfirmationCard: { width: "100%", maxWidth: 380, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 18, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 14 },
+  deleteConfirmationTitle: { fontSize: 16, fontWeight: "800" },
+  deleteConfirmationMessage: { fontSize: 13, lineHeight: 19, marginTop: 8 },
+  deleteConfirmationAction: { minHeight: 44, borderRadius: 11, alignItems: "center", justifyContent: "center", marginTop: 16 },
+  deleteConfirmationActionText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  deleteConfirmationCancel: { minHeight: 42, borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, alignItems: "center", justifyContent: "center", marginTop: 8 },
+  deleteConfirmationCancelText: { fontSize: 13, fontWeight: "600" },
   messageOverlay: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.58)" },
   messageCard: { width: "100%", maxWidth: 380, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 18, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 14 },
   messageTitle: { fontSize: 16, fontWeight: "800" },

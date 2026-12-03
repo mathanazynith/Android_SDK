@@ -170,11 +170,108 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
     }
     .start-dot { background: #22C55E; box-shadow: 0 0 12px #22C55E, 0 2px 8px rgba(0,0,0,0.7); }
     .finish-dot { background: #EF4444; box-shadow: 0 0 12px #EF4444, 0 2px 8px rgba(0,0,0,0.7); }
+
+    /* End Card Overlay */
+    #flyover-end-card {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at center, rgba(6, 12, 10, 0.45) 0%, rgba(4, 8, 7, 0.78) 100%);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.45s ease;
+      z-index: 25;
+    }
+    #flyover-end-card.visible {
+      opacity: 1;
+    }
+    .end-card-panel {
+      width: 100%;
+      max-width: 340px;
+      background: rgba(11, 17, 15, 0.90);
+      border: 1.5px solid rgba(34, 197, 94, 0.65);
+      border-radius: 22px;
+      padding: 22px 20px 18px;
+      text-align: center;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65), 0 0 28px rgba(34, 197, 94, 0.22);
+    }
+    .end-card-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(34, 197, 94, 0.18);
+      border: 1px solid rgba(34, 197, 94, 0.45);
+      color: #4ADE80;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 1.2px;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+    .end-card-title {
+      color: #FFFFFF;
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.22;
+      margin-bottom: 14px;
+      word-break: break-word;
+    }
+    .end-card-divider {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.14);
+      margin-bottom: 14px;
+    }
+    .end-card-stats {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+    .end-card-stat-label {
+      color: #9CA3AF;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      text-transform: uppercase;
+    }
+    .end-card-stat-value {
+      color: #FFFFFF;
+      font-size: 16px;
+      font-weight: 800;
+      margin-top: 2px;
+    }
   </style>
 </head>
 <body>
   <div id="map"></div>
   <div class="cinematic-overlay"></div>
+  <div id="flyover-end-card">
+    <div class="end-card-panel">
+      <div class="end-card-badge">Activity Complete</div>
+      <div class="end-card-title" id="end-card-title"></div>
+      <div class="end-card-divider"></div>
+      <div class="end-card-stats">
+        <div>
+          <div class="end-card-stat-label">Distance</div>
+          <div class="end-card-stat-value" id="end-card-distance">0.00 km</div>
+        </div>
+        <div>
+          <div class="end-card-stat-label">Time</div>
+          <div class="end-card-stat-value" id="end-card-time">00:00</div>
+        </div>
+        <div>
+          <div class="end-card-stat-label">Elevation</div>
+          <div class="end-card-stat-value" id="end-card-elev">0 m</div>
+        </div>
+        <div>
+          <div class="end-card-stat-label">Avg Pace</div>
+          <div class="end-card-stat-value" id="end-card-pace">--:--/km</div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script>
     const RAW_POINTS = ${pointsJson};
@@ -408,7 +505,10 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
         layers.push({
           id: 'imagery-layer',
           type: 'raster',
-          source: 'imagery'
+          source: 'imagery',
+          paint: {
+            'raster-fade-duration': 0
+          }
         });
         layers.push({
           id: 'terrain-hillshade',
@@ -437,7 +537,10 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
         layers.push({
           id: 'dark-layer',
           type: 'raster',
-          source: 'carto-dark'
+          source: 'carto-dark',
+          paint: {
+            'raster-fade-duration': 0
+          }
         });
         layers.push({
           id: 'dark-hillshade',
@@ -671,7 +774,14 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
           maxPitch: 85,
           attributionControl: false,
           interactive: true,
-          preserveDrawingBuffer: true
+          preserveDrawingBuffer: true,
+          fadeDuration: 0
+        });
+
+        map.on('render', () => {
+          if (isRecordingExport && !isEndCardPhase) {
+            copyFrameToRecorderCanvas(0);
+          }
         });
 
         map.on('error', (e) => {
@@ -784,11 +894,54 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
     // Animation loop
     let lastTimestamp = 0;
     let isRecordingExport = false;
+    let isEndCardPhase = false;
+    let endCardFrameId = null;
     let savedPlaybackSpeed = 1.0;
     let recCanvas = null;
     let recCtx = null;
     let recAvatarImg = null;
     let recAvatarReady = false;
+    const END_CARD_DURATION_MS = 2600;
+
+    function getFinalSummaryStats() {
+      const distMeters = totalComputedDistance || TOTAL_DISTANCE || 0;
+      const durSec = TOTAL_DURATION || (distMeters / 3.0);
+      const elevMeters = Math.max(0, Math.round(ELEVATION_GAIN || altSpan || 0));
+      const paceStr = (distMeters >= 50 && durSec >= 5)
+        ? (function() {
+            const p = (durSec / distMeters) * 1000;
+            return (isFinite(p) && p <= 1800) ? formatVideoMmSs(p) + '/km' : '--:--/km';
+          })()
+        : '--:--/km';
+      return {
+        title: (TITLE && TITLE.trim()) ? TITLE.trim() : 'Workout Flyover',
+        distanceText: (distMeters / 1000).toFixed(2) + ' km',
+        timeText: formatVideoMmSs(durSec),
+        elevText: elevMeters + ' m',
+        paceText: paceStr
+      };
+    }
+
+    function showEndCard(visible) {
+      const el = document.getElementById('flyover-end-card');
+      if (!el) return;
+      if (visible) {
+        const stats = getFinalSummaryStats();
+        const titleEl = document.getElementById('end-card-title');
+        const distEl = document.getElementById('end-card-distance');
+        const timeEl = document.getElementById('end-card-time');
+        const elevEl = document.getElementById('end-card-elev');
+        const paceEl = document.getElementById('end-card-pace');
+        if (titleEl) titleEl.textContent = stats.title;
+        if (distEl) distEl.textContent = stats.distanceText;
+        if (timeEl) timeEl.textContent = stats.timeText;
+        if (elevEl) elevEl.textContent = stats.elevText;
+        if (paceEl) paceEl.textContent = stats.paceText;
+        el.classList.add('visible');
+      } else {
+        el.classList.remove('visible');
+      }
+    }
 
     function preloadRecorderAvatar() {
       recAvatarImg = null;
@@ -914,7 +1067,127 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
       ctx.restore();
     }
 
-    function copyFrameToRecorderCanvas() {
+    function drawEndCardOverlayOnCanvas(ctx, w, h, alpha) {
+      if (alpha <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+
+      // Subtle dark radial vignette over final route overview
+      const bgGrad = ctx.createRadialGradient(w / 2, h / 2, w * 0.1, w / 2, h / 2, Math.max(w, h) * 0.75);
+      bgGrad.addColorStop(0, 'rgba(6, 12, 10, 0.48)');
+      bgGrad.addColorStop(1, 'rgba(4, 8, 7, 0.80)');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      const stats = getFinalSummaryStats();
+      const cardW = Math.round(w * 0.82);
+      const cardX = Math.round((w - cardW) / 2);
+
+      // Wrap activity title cleanly up to 2 lines
+      const titleFontSize = Math.round(w * 0.048);
+      ctx.font = '800 ' + titleFontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      const maxTitleW = cardW - Math.round(w * 0.12);
+      const words = stats.title.split(/\s+/).filter(Boolean);
+      const titleLines = [];
+      let currentLine = '';
+      for (let i = 0; i < words.length; i++) {
+        const testLine = currentLine ? (currentLine + ' ' + words[i]) : words[i];
+        if (ctx.measureText(testLine).width <= maxTitleW) {
+          currentLine = testLine;
+        } else {
+          if (currentLine) titleLines.push(currentLine);
+          currentLine = words[i];
+          if (titleLines.length >= 2) break;
+        }
+      }
+      if (currentLine && titleLines.length < 2) {
+        titleLines.push(currentLine);
+      }
+      if (titleLines.length === 0) titleLines.push('Workout Flyover');
+
+      const lineH = Math.round(titleFontSize * 1.24);
+      const cardH = Math.round(w * 0.42) + (titleLines.length > 1 ? lineH : 0);
+      const cardY = Math.round((h - cardH) / 2);
+
+      // Glassmorphism End Card Panel
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 32;
+      ctx.shadowOffsetY = 12;
+      drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 34);
+      ctx.fillStyle = 'rgba(11, 17, 15, 0.92)';
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.72)';
+      ctx.stroke();
+
+      // Badge pill: ACTIVITY COMPLETE
+      const badgeW = Math.round(w * 0.36);
+      const badgeH = Math.round(w * 0.046);
+      const badgeX = Math.round((w - badgeW) / 2);
+      const badgeY = cardY + Math.round(w * 0.045);
+      drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+      ctx.fillStyle = 'rgba(34, 197, 94, 0.18)';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.5)';
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 ' + Math.round(w * 0.020) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = '#4ADE80';
+      ctx.fillText('ACTIVITY COMPLETE', w / 2, badgeY + badgeH / 2);
+
+      // Activity Name
+      ctx.font = '800 ' + titleFontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      let titleY = badgeY + badgeH + Math.round(w * 0.055);
+      for (let i = 0; i < titleLines.length; i++) {
+        ctx.fillText(titleLines[i], w / 2, titleY + i * lineH);
+      }
+
+      // Divider
+      const divY = titleY + (titleLines.length - 1) * lineH + Math.round(w * 0.05);
+      ctx.beginPath();
+      ctx.moveTo(cardX + Math.round(w * 0.06), divY);
+      ctx.lineTo(cardX + cardW - Math.round(w * 0.06), divY);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.stroke();
+
+      // 2x2 Summary Stats Grid
+      const gridTop = divY + Math.round(w * 0.045);
+      const colLeftX = cardX + cardW * 0.27;
+      const colRightX = cardX + cardW * 0.73;
+      const rowGap = Math.round(w * 0.105);
+      const statLabelSize = Math.round(w * 0.019);
+      const statValSize = Math.round(w * 0.036);
+
+      const gridItems = [
+        { x: colLeftX, y: gridTop, label: 'DISTANCE', value: stats.distanceText },
+        { x: colRightX, y: gridTop, label: 'TIME', value: stats.timeText },
+        { x: colLeftX, y: gridTop + rowGap, label: 'ELEVATION', value: stats.elevText },
+        { x: colRightX, y: gridTop + rowGap, label: 'AVG PACE', value: stats.paceText }
+      ];
+
+      for (let i = 0; i < gridItems.length; i++) {
+        const item = gridItems[i];
+        ctx.font = '700 ' + statLabelSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = '#9CA3AF';
+        ctx.fillText(item.label, item.x, item.y);
+
+        ctx.font = '800 ' + statValSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(item.value, item.x, item.y + Math.round(w * 0.038));
+      }
+
+      ctx.restore();
+    }
+
+    function copyFrameToRecorderCanvas(endCardAlpha) {
       if (!isRecordingExport || !recCtx || !recCanvas || !map) return;
       try {
         const mapCanvas = map.getCanvas();
@@ -1001,21 +1274,51 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
           }
 
           // Composite live Distance, Time, Elevation & Pace HUD card onto the video frame
-          const currentDist = progress * totalComputedDistance;
-          const elapsedSec = progress * (TOTAL_DURATION || (totalComputedDistance / 3.0));
-          let currentAlt = 0;
-          if (typeof map.queryTerrainElevation === 'function') {
-            try {
-              const demAlt = map.queryTerrainElevation([runnerState.longitude, runnerState.latitude]);
-              if (typeof demAlt === 'number' && !isNaN(demAlt)) currentAlt = Math.round(demAlt);
-            } catch (e) {}
+          if (!(endCardAlpha > 0.25)) {
+            const currentDist = progress * totalComputedDistance;
+            const elapsedSec = progress * (TOTAL_DURATION || (totalComputedDistance / 3.0));
+            let currentAlt = 0;
+            if (typeof map.queryTerrainElevation === 'function') {
+              try {
+                const demAlt = map.queryTerrainElevation([runnerState.longitude, runnerState.latitude]);
+                if (typeof demAlt === 'number' && !isNaN(demAlt)) currentAlt = Math.round(demAlt);
+              } catch (e) {}
+            }
+            if (!currentAlt && typeof runnerState.altitude === 'number' && !isNaN(runnerState.altitude)) {
+              currentAlt = Math.round(runnerState.altitude);
+            }
+            drawHudOverlayOnCanvas(recCtx, w, currentDist, currentAlt, elapsedSec);
           }
-          if (!currentAlt && typeof runnerState.altitude === 'number' && !isNaN(runnerState.altitude)) {
-            currentAlt = Math.round(runnerState.altitude);
+
+          // Composite cinematic End Card with Activity Name at the end of the video
+          if (endCardAlpha && endCardAlpha > 0) {
+            drawEndCardOverlayOnCanvas(recCtx, w, h, endCardAlpha);
           }
-          drawHudOverlayOnCanvas(recCtx, w, currentDist, currentAlt, elapsedSec);
         }
       } catch (e) {}
+    }
+
+    function runVideoEndCardSequence() {
+      isEndCardPhase = true;
+      const startTs = performance.now ? performance.now() : Date.now();
+      function stepEndCard(nowTs) {
+        if (!isRecordingExport || !mediaRecorder || mediaRecorder.state !== 'recording') {
+          isEndCardPhase = false;
+          return;
+        }
+        const elapsed = (nowTs || Date.now()) - startTs;
+        const fadeAlpha = Math.min(1.0, elapsed / 450);
+        copyFrameToRecorderCanvas(fadeAlpha);
+        if (elapsed < END_CARD_DURATION_MS) {
+          endCardFrameId = window.requestAnimationFrame(stepEndCard);
+        } else {
+          isEndCardPhase = false;
+          try {
+            mediaRecorder.stop();
+          } catch (e) {}
+        }
+      }
+      endCardFrameId = window.requestAnimationFrame(stepEndCard);
     }
 
     function stepAnimation(timestamp) {
@@ -1030,22 +1333,17 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
       progress = Math.min(1.0, progress + stepProgress);
 
       updateProgress(progress, false);
-      if (isRecordingExport) {
-        if (map && typeof map.triggerRepaint === 'function') {
-          map.triggerRepaint();
-        }
-        copyFrameToRecorderCanvas();
+      if (isRecordingExport && map && typeof map.triggerRepaint === 'function') {
+        map.triggerRepaint();
       }
 
       if (progress >= 1.0) {
         isPlaying = false;
+        updateProgress(1.0, true);
+        showEndCard(true);
         notifyNative('PLAYBACK_COMPLETE');
-        if (mediaRecorder && mediaRecorder.state === 'recording') {
-          setTimeout(() => {
-            try {
-              mediaRecorder.stop();
-            } catch (e) {}
-          }, 100);
+        if (isRecordingExport && mediaRecorder && mediaRecorder.state === 'recording') {
+          runVideoEndCardSequence();
         }
         return;
       }
@@ -1236,6 +1534,12 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
     window.FlyoverControls = {
       play: function() {
         if (progress >= 1.0) progress = 0;
+        showEndCard(false);
+        isEndCardPhase = false;
+        if (endCardFrameId) {
+          window.cancelAnimationFrame(endCardFrameId);
+          endCardFrameId = null;
+        }
         isPlaying = true;
         lastTimestamp = 0;
         animationFrameId = window.requestAnimationFrame(stepAnimation);
@@ -1249,6 +1553,12 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
       },
       restart: function() {
         this.pause();
+        showEndCard(false);
+        isEndCardPhase = false;
+        if (endCardFrameId) {
+          window.cancelAnimationFrame(endCardFrameId);
+          endCardFrameId = null;
+        }
         progress = 0;
         const initialBrg = validPoints.length > 1
           ? getBearing(validPoints[0].latitude, validPoints[0].longitude, validPoints[1].latitude, validPoints[1].longitude)
@@ -1267,6 +1577,7 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
       seek: function(val) {
         this.pause();
         progress = Math.max(0, Math.min(1.0, val));
+        showEndCard(progress >= 1.0);
         updateProgress(progress, true);
       },
       setSpeed: function(speed) {
@@ -1440,6 +1751,11 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
 
           mediaRecorder.onstop = function() {
             isRecordingExport = false;
+            isEndCardPhase = false;
+            if (endCardFrameId) {
+              window.cancelAnimationFrame(endCardFrameId);
+              endCardFrameId = null;
+            }
             playbackSpeed = savedPlaybackSpeed;
             recCanvas = null;
             recCtx = null;
@@ -1502,25 +1818,38 @@ export function generateFlyoverHtml(options: FlyoverOptions): string {
           };
 
           // Lock speed to 1x so gallery playback matches app speed 1:1 within 30s-40s
+          const controls = this;
           savedPlaybackSpeed = playbackSpeed;
           playbackSpeed = 1.0;
           isRecordingExport = true;
+          isEndCardPhase = false;
           this.restart();
-          setTimeout(() => {
+
+          let captureStarted = false;
+          const beginCapture = () => {
+            if (captureStarted || !isRecordingExport) return;
+            captureStarted = true;
             try {
-              copyFrameToRecorderCanvas();
+              copyFrameToRecorderCanvas(0);
               recordingStartTime = Date.now();
               mediaRecorder.start(500);
-              this.play();
+              controls.play();
               notifyNative('RECORDING_STARTED', {
-                durationSeconds: Math.round(BASE_DURATION_MS / 1000)
+                durationSeconds: Math.round((BASE_DURATION_MS + END_CARD_DURATION_MS) / 1000)
               });
             } catch (recErr) {
               isRecordingExport = false;
+              isEndCardPhase = false;
               playbackSpeed = savedPlaybackSpeed;
               notifyNative('RECORDING_ERROR', 'Failed to start video recorder: ' + (recErr ? recErr.message : 'unknown'));
             }
-          }, 150);
+          };
+
+          // Wait briefly for initial map tiles/terrain to render cleanly before starting recorder
+          if (map && typeof map.once === 'function') {
+            map.once('idle', beginCapture);
+          }
+          setTimeout(beginCapture, 900);
         } catch (err) {
           isRecordingExport = false;
           playbackSpeed = savedPlaybackSpeed;

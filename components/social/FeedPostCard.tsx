@@ -11,6 +11,7 @@ import {
 import { Avatar } from "../Avatar";
 import ActivityRouteMap from "../ActivityRouteMap";
 import { useTheme } from "../../contexts/ThemeContext";
+import { measureViewOrigin } from "../../components/navigation/dashboardLaunchTransition";
 import type { SocialPost } from "../../src/services/socialApi";
 
 export const sortSocialPosts = (posts: SocialPost[]) => [...posts].sort((first, second) => {
@@ -61,20 +62,28 @@ export function AnchoredMoreButton({
   color: string;
   size?: number;
   style?: StyleProp<ViewStyle>;
-  onPress: (anchor: { x: number; y: number; width: number; height: number }) => void;
+  onPress: (anchor: { x: number; y: number; width: number; height: number; anchorId?: string }) => void;
 }) {
   const buttonRef = useRef<View>(null);
   return (
-    <View ref={buttonRef} collapsable={false}>
-      <TouchableOpacity
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        onPress={() => buttonRef.current?.measureInWindow((x, y, width, height) => onPress({ x, y, width, height }))}
-        style={style}
-      >
-        <Ionicons name="ellipsis-horizontal-circle-outline" size={size + 4} color={color} />
-      </TouchableOpacity>
-    </View>
+    <TouchableOpacity
+      ref={buttonRef}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={() => measureViewOrigin(buttonRef.current, (origin) => {
+        if (!origin?.width || !origin.height) return;
+        onPress({
+          x: origin.x - origin.width / 2,
+          y: origin.y - origin.height / 2,
+          width: origin.width,
+          height: origin.height,
+          anchorId: origin.anchorId,
+        });
+      })}
+      style={style}
+    >
+      <Ionicons name="ellipsis-horizontal-circle-outline" size={size + 4} color={color} />
+    </TouchableOpacity>
   );
 }
 
@@ -94,14 +103,15 @@ export function FeedPostCard({
   isLiking: boolean;
   onLike: () => void;
   onComments: () => void;
-  onDetails: () => void;
+  onDetails: (anchor?: { x: number; y: number; width: number; height: number; anchorId?: string }) => void;
   onShare: () => void;
-  onMore: (anchor: { x: number; y: number; width: number; height: number }) => void;
+  onMore: (anchor: { x: number; y: number; width: number; height: number; anchorId?: string }) => void;
   onAuthorPress: () => void;
 }) {
   const name = post.author.full_name || post.author.username;
   const distance = Number(post.activity?.distance_km);
   const canSharePost = post.visibility === "PUBLIC" || post.visibility === "ALL";
+  const detailsButtonRef = useRef<View>(null);
   return (
     <View style={[styles.postCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <View style={styles.postHeader}>
@@ -109,8 +119,8 @@ export function FeedPostCard({
           <Avatar name={name} imageUrl={post.author.avatar_url || undefined} size={34} />
         </TouchableOpacity>
         <TouchableOpacity style={styles.authorInfo} accessibilityRole="button" accessibilityLabel={`Open ${name}'s profile`} onPress={onAuthorPress}>
-          <Text style={[styles.authorName, { color: colors.text }]} numberOfLines={1}>{name}</Text>
-          <Text style={[styles.username, { color: colors.textSecondary }]} numberOfLines={1}>@{post.author.username}</Text>
+          <Text style={[styles.authorName, { color: colors.text }]}>{name}</Text>
+          <Text style={[styles.username, { color: colors.textSecondary }]}>@{post.author.username}</Text>
         </TouchableOpacity>
         <Text style={[styles.postTime, { color: colors.textTertiary }]}>{formatRelativeTime(post.created_at)}</Text>
         <AnchoredMoreButton
@@ -151,6 +161,7 @@ export function FeedPostCard({
             compactPreview
             compactPreviewHeight={168}
             googleMapPreview
+            interactive={false}
           />
         </View>
       ) : null}
@@ -178,10 +189,24 @@ export function FeedPostCard({
           <Feather name="message-square" size={15} color={colors.primary} />
           <Text style={[styles.actionCount, { color: colors.primary }]}>{post.comment_count}</Text>
         </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" onPress={onComments} style={styles.actionLink}>
-          <Text style={[styles.actionLinkText, { color: colors.primary }]}>Comments</Text>
-        </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" onPress={onDetails} style={styles.actionLink}>
+        <TouchableOpacity
+          ref={detailsButtonRef}
+          accessibilityRole="button"
+          onPress={() => measureViewOrigin(detailsButtonRef.current, (origin) => {
+            if (origin?.width && origin.height) {
+              onDetails({
+                x: origin.x,
+                y: origin.y,
+                width: origin.width,
+                height: origin.height,
+                anchorId: origin.anchorId,
+              });
+            } else {
+              onDetails();
+            }
+          })}
+          style={styles.actionLink}
+        >
           <Text style={[styles.actionLinkText, { color: colors.primary }]}>Details</Text>
         </TouchableOpacity>
         {canSharePost ? (

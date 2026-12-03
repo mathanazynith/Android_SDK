@@ -55,7 +55,6 @@ import {
 } from '../../../src/services/runningApi';
 import { DistanceSplitEngine, type CompletedLiveSplit } from '../../../src/services/splitEngine';
 import { StepDetectionService } from '../../../src/services/stepDetectionService';
-import voiceCoach from '../../../src/services/voiceCoach';
 import { WorkoutEngine } from '../../../src/services/workoutEngine';
 import { WorkoutVoiceService } from '../../../src/services/workoutVoiceService';
 import { SPLIT_DISTANCE_METERS } from '../../../src/types/activity';
@@ -537,8 +536,7 @@ export default function MapScreen() {
   useEffect(() => {
     const enabled = pauseSettingsLoaded && voiceAlertsEnabled;
     voiceAlertsEnabledRef.current = enabled;
-    voiceCoach?.setMuted?.(!enabled || isVoiceMuted);
-    workoutVoiceRef.current?.setEnabled(enabled);
+    workoutVoiceRef.current?.setEnabled(enabled && !isVoiceMuted);
   }, [isVoiceMuted, pauseSettingsLoaded, voiceAlertsEnabled]);
 
   useEffect(() => {
@@ -685,7 +683,12 @@ export default function MapScreen() {
     [location]
   );
 
-  const moveMapToLocation = useCallback((latitude: number, longitude: number, force = false) => {
+  const moveMapToLocation = useCallback((
+    latitude: number,
+    longitude: number,
+    force = false,
+    duration = 600,
+  ) => {
     if (!mapRef.current || !isMapReady) return;
 
     const now = Date.now();
@@ -697,7 +700,7 @@ export default function MapScreen() {
         center: { latitude, longitude },
         zoom: 20,
       },
-      { duration: 600 }
+      { duration }
     );
   }, [isMapReady]);
 
@@ -876,7 +879,7 @@ export default function MapScreen() {
       });
 
       setAccuracy(currentLocation.accuracy ?? null);
-      moveMapToLocation(currentLocation.latitude, currentLocation.longitude);
+      moveMapToLocation(currentLocation.latitude, currentLocation.longitude, true, 0);
       addLog('?? Precise location access granted');
       addLog(`?? Accuracy: ${(currentLocation.accuracy ?? 0).toFixed(1)}m`);
       return true;
@@ -939,8 +942,6 @@ export default function MapScreen() {
       setCurrentStepIndex(nextIdx);
       setStepStartSeconds(elapsedSeconds);
       setStepStartDistanceMeters(distanceRef.current);
-
-      voiceCoach?.announceStepTransition?.(finishedStep, nextStep);
     } else {
       if (!workoutCompletionPromptShownRef.current) {
         workoutCompletionPromptShownRef.current = true;
@@ -992,7 +993,6 @@ export default function MapScreen() {
                 step.targetDurationSeconds >= 20
               ) {
                 halfwayAnnouncedRef.current = true;
-                voiceCoach?.announceHalfway?.(step);
               }
 
               if (stepElapsed >= step.targetDurationSeconds) {
@@ -1008,7 +1008,6 @@ export default function MapScreen() {
                 step.targetDistanceMeters >= 200
               ) {
                 halfwayAnnouncedRef.current = true;
-                voiceCoach?.announceHalfway?.(step);
               }
 
               if (stepDist >= step.targetDistanceMeters) {
@@ -2102,7 +2101,6 @@ export default function MapScreen() {
         setCurrentStepIndex(0);
         setStepStartSeconds(0);
         setStepStartDistanceMeters(0);
-        voiceCoach?.announceStepStart?.(executionPlan[0]);
       }
 
       addLog(`🚀 ${activityTypeToUse === 'WALK' ? 'Walk' : 'Run'} ${runId} started`);
@@ -3146,7 +3144,6 @@ export default function MapScreen() {
         throw new Error('The workout could not be saved or queued. Your run is being kept so you can retry.');
       }
 
-      voiceCoach?.stop?.();
       if (!fromRecoveryReview) {
         setBackgroundLocationListener(undefined);
         await persistBackgroundLocationSession({
@@ -3891,7 +3888,7 @@ export default function MapScreen() {
                 onPress={() => {
                   const nextMuted = !isVoiceMuted;
                   setIsVoiceMuted(nextMuted);
-                  voiceCoach?.setMuted?.(!voiceAlertsEnabledRef.current || nextMuted);
+                  workoutVoiceRef.current?.setEnabled(voiceAlertsEnabledRef.current && !nextMuted);
                 }}
               >
                 <Feather

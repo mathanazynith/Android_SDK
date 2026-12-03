@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
     StyleSheet,
     Text,
@@ -7,6 +7,7 @@ import {
     View,
 } from "react-native";
 import ThemedCalendarPicker from '../../../../components/common/ThemedCalendarPicker';
+import { launchFromView, type DashboardLaunchOrigin } from '../../../../components/navigation/dashboardLaunchTransition';
 import { useTheme } from '../../../../contexts/ThemeContext';
 
 interface DatePickerProps {
@@ -19,6 +20,8 @@ interface DatePickerProps {
 const DatePicker: React.FC<DatePickerProps> = ({ value, onChange, minimumDate, maximumDate }) => {
   const { colors } = useTheme();
   const [show, setShow] = useState(false);
+  const [launchOrigin, setLaunchOrigin] = useState<DashboardLaunchOrigin>();
+  const calendarIconRef = useRef<View>(null);
   const selectedDate = value ? new Date(`${value}T00:00:00`) : new Date();
 
   const formatDateInputValue = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -31,16 +34,43 @@ const DatePicker: React.FC<DatePickerProps> = ({ value, onChange, minimumDate, m
     });
   };
 
+  const openCalendar = () => {
+    launchFromView(calendarIconRef.current, (origin) => {
+      setLaunchOrigin(origin);
+      setShow(true);
+    });
+  };
+
   return (
     <View>
-      <TouchableOpacity style={[styles.dateButton, { backgroundColor: colors.surfaceRaised, borderColor: colors.border }]} onPress={() => setShow(true)}>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={value ? `Change date, ${formatDate(new Date(value))}` : "Select date"}
+        style={[styles.dateButton, { backgroundColor: colors.surfaceRaised, borderColor: colors.border }]}
+        onPress={openCalendar}
+      >
         <Text style={[value ? styles.dateText : styles.placeholder, { color: value ? colors.text : colors.textSecondary }]}>
           {value ? formatDate(new Date(value)) : "Select a date..."}
         </Text>
-        <Ionicons name="calendar-outline" size={22} color={colors.primary} />
+        <View ref={calendarIconRef} collapsable={false}>
+          <Ionicons name="calendar-outline" size={22} color={colors.primary} />
+        </View>
       </TouchableOpacity>
 
-      {show && <ThemedCalendarPicker value={selectedDate} title="Select date" minimumDate={minimumDate} maximumDate={maximumDate} onCancel={() => setShow(false)} onConfirm={(date) => { onChange(formatDateInputValue(date)); setShow(false); }} />}
+      <ThemedCalendarPicker
+        visible={show}
+        value={selectedDate}
+        title="Select date"
+        minimumDate={minimumDate}
+        maximumDate={maximumDate}
+        launchOrigin={launchOrigin}
+        onExitComplete={() => setLaunchOrigin(undefined)}
+        onCancel={() => setShow(false)}
+        onConfirm={(date) => {
+          onChange(formatDateInputValue(date));
+          setShow(false);
+        }}
+      />
     </View>
   );
 };

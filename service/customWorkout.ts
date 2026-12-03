@@ -65,6 +65,9 @@ export interface UserWorkoutResponse {
   title: string;
   duration: number | null;
   distance: number | null;
+  warmup?: number | null;
+  cooldown?: number | null;
+  warmup_cooldown_pace?: string | null;
   display_distance: number | null;
   distance_unit: string;
   target_pace: string | null;

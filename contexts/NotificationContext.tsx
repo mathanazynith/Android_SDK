@@ -139,10 +139,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   }, []);
 
   const handleNotificationTap = useCallback((data: Record<string, unknown>, responseId: string) => {
-    const notificationType = data.type;
-    if (typeof notificationType !== 'string') return;
-
-    const destination = getNotificationDestination(notificationType, data);
+    const destination = getNotificationDestination(data.type, data);
     if (!destination) return;
 
     if (isAuthLoading || userId == null || !navigationState?.key) {
@@ -160,8 +157,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   }, [isAuthLoading, navigationState?.key, router, userId]);
 
   const handleRemoteMessageTap = useCallback((message: RemoteMessage) => {
-    const data = message.data ?? {};
-    const responseId = message.messageId || `${data.type}:${JSON.stringify(data)}`;
+    const payload = message.data ?? {};
+    const title = message.notification?.title ?? payload.title;
+    const body = message.notification?.body ?? payload.body ?? payload.message;
+    const data = {
+      ...payload,
+      ...(typeof title === 'string' ? { title } : {}),
+      ...(typeof body === 'string' ? { body } : {}),
+    };
+    const responseId = message.messageId || `${payload['type'] ?? 'notification'}:${JSON.stringify(data)}`;
     handleNotificationTap(data, responseId);
   }, [handleNotificationTap]);
 
@@ -220,7 +224,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
             const content = {
               title,
               body,
-              data: { ...message.data, _zyrunLocal: true },
+              data: {
+                ...message.data,
+                ...(title ? { title } : {}),
+                ...(body ? { body } : {}),
+                _zyrunLocal: true,
+              },
             } satisfies Notifications.NotificationContentInput;
             const notificationId = await Notifications.scheduleNotificationAsync({
               content,

@@ -2,10 +2,13 @@ import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect } from "expo-router";
 import React from "react";
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { BackHandler, Image, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { RunningLoader } from "../../../components/common/RunningLoader";
 import MotionEntrance from "../../../components/MotionEntrance";
+import OriginZoomModal from "../../../components/navigation/OriginZoomModal";
+import { useTabZoomTransitionClose } from "../../../components/navigation/TabZoomTransition";
+import { getTabLaunchParams, launchFromView, type DashboardLaunchOrigin } from "../../../components/navigation/dashboardLaunchTransition";
 import { BRAND_GREEN, useTheme } from "../../../contexts/ThemeContext";
 import { resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
@@ -78,9 +81,14 @@ const formatSubscriptionAmount = (subscription: UserSubscription) => {
 
 export default function ProfileScreen() {
   const { colors } = useTheme();
+  const closeTransition = useTabZoomTransitionClose();
   const { user } = useAuth();
   const [isProfilePicturePreviewVisible, setIsProfilePicturePreviewVisible] = React.useState(false);
+  const [profilePicturePreviewOrigin, setProfilePicturePreviewOrigin] = React.useState<DashboardLaunchOrigin>();
   const [activeSubscription, setActiveSubscription] = React.useState<UserSubscription | null>(null);
+  const profilePictureButtonRef = React.useRef<View | null>(null);
+  const editButtonRef = React.useRef<View | null>(null);
+  const subscriptionButtonRef = React.useRef<View | null>(null);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -105,10 +113,24 @@ export default function ProfileScreen() {
     }, []),
   );
 
-  const handleBackPress = () => {
-    if (router.canGoBack()) router.back();
-    else router.replace('/(app)/profile');
-  };
+  const handleBackPress = React.useCallback(() => {
+    const navigateBack = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace('/(app)/profile');
+    };
+    if (closeTransition) closeTransition(navigateBack);
+    else navigateBack();
+  }, [closeTransition]);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        handleBackPress();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [handleBackPress]),
+  );
 
   if (!user) {
     return (
@@ -167,9 +189,15 @@ export default function ProfileScreen() {
             </TouchableOpacity>
             <Text style={[styles.heroTitle, { color: colors.primaryText }]}>Profile</Text>
             <TouchableOpacity
+              ref={editButtonRef}
               accessibilityLabel="Edit profile"
               accessibilityRole="button"
-              onPress={() => router.push("/(app)/profile/edit")}
+              onPress={() => launchFromView(editButtonRef.current, (origin) => {
+                router.push({
+                  pathname: "/(app)/profile-edit",
+                  params: getTabLaunchParams(origin),
+                });
+              })}
               style={styles.editButton}
             >
               <Text style={[styles.editButtonText, { color: colors.primaryText }]}>Edit</Text>
@@ -178,9 +206,16 @@ export default function ProfileScreen() {
 
           <View style={styles.profileIdentity}>
             <TouchableOpacity
+              ref={profilePictureButtonRef}
               accessibilityRole={profilePictureUri ? "button" : undefined}
               accessibilityLabel={profilePictureUri ? "View profile picture" : undefined}
-              onPress={() => profilePictureUri && setIsProfilePicturePreviewVisible(true)}
+              onPress={() => {
+                if (!profilePictureUri) return;
+                launchFromView(profilePictureButtonRef.current, (origin) => {
+                  setProfilePicturePreviewOrigin(origin);
+                  setIsProfilePicturePreviewVisible(true);
+                });
+              }}
               disabled={!profilePictureUri}
               activeOpacity={profilePictureUri ? 0.85 : 1}
             >
@@ -195,9 +230,15 @@ export default function ProfileScreen() {
 
         <MotionEntrance delay={45}>
         <TouchableOpacity
+          ref={subscriptionButtonRef}
           accessibilityRole="button"
           accessibilityLabel={activeSubscription ? `Current plan, ${activeSubscription.plan_name_snapshot}, ${formatSubscriptionAmount(activeSubscription)}` : "Subscription plans"}
-          onPress={() => router.push('/(app)/profile/subscription')}
+          onPress={() => launchFromView(subscriptionButtonRef.current, (origin) => {
+            router.push({
+              pathname: "/(app)/profile-subscription",
+              params: getTabLaunchParams(origin),
+            });
+          })}
           style={[
             styles.subscriptionCard,
             activeSubscription && styles.activeSubscriptionCard,
@@ -212,10 +253,10 @@ export default function ProfileScreen() {
               <>
                 <Text style={[styles.subscriptionSubtitle, { color: colors.textSecondary }]}>Current plan</Text>
                 <View style={styles.activePlanSummary}>
-                  <Text style={[styles.activePlanName, { color: colors.text }]} numberOfLines={1}>
+                  <Text style={[styles.activePlanName, { color: colors.text }]}>
                     {activeSubscription.plan_name_snapshot || "Active plan"}
                   </Text>
-                  <Text style={[styles.activePlanAmount, { color: colors.textSecondary }]} numberOfLines={1}>
+                  <Text style={[styles.activePlanAmount, { color: colors.textSecondary }]}>
                     {formatSubscriptionAmount(activeSubscription)}
                   </Text>
                 </View>
@@ -257,11 +298,12 @@ export default function ProfileScreen() {
         </MotionEntrance>
 
       </ScrollView>
-        <Modal
+        <OriginZoomModal
           visible={isProfilePicturePreviewVisible && Boolean(profilePictureUri)}
           transparent
-          animationType="fade"
+          launchOrigin={profilePicturePreviewOrigin}
           onRequestClose={() => setIsProfilePicturePreviewVisible(false)}
+          onExitComplete={() => setProfilePicturePreviewOrigin(undefined)}
           statusBarTranslucent
         >
           <View style={styles.previewBackdrop}>
@@ -288,7 +330,7 @@ export default function ProfileScreen() {
               <Feather name="x" size={24} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
-        </Modal>
+        </OriginZoomModal>
     </SafeAreaView>
   );
 }
@@ -324,12 +366,12 @@ const styles = StyleSheet.create({
   subscriptionCard: { minHeight: 70, marginHorizontal: 16, marginTop: 12, paddingHorizontal: 14, borderRadius: 17, borderWidth: 1, flexDirection: "row", alignItems: "center", gap: 12, overflow: "hidden" },
   activeSubscriptionCard: { borderLeftWidth: 3, borderLeftColor: BRAND_GREEN, paddingLeft: 12 },
   subscriptionIcon: { width: 40, height: 40, borderRadius: 13, alignItems: "center", justifyContent: "center" },
-  subscriptionCopy: { flex: 1, gap: 3 },
+  subscriptionCopy: { flex: 1, minWidth: 0, gap: 3 },
   subscriptionTitle: { fontSize: 14, fontWeight: "700" },
   subscriptionSubtitle: { fontSize: 10, fontWeight: "600", letterSpacing: 0.3 },
-  activePlanSummary: { flexDirection: "row", alignItems: "baseline", gap: 8 },
-  activePlanName: { flexShrink: 1, fontSize: 15, fontWeight: "800" },
-  activePlanAmount: { flexShrink: 0, fontSize: 12, fontWeight: "600" },
+  activePlanSummary: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", gap: 8 },
+  activePlanName: { flexShrink: 1, minWidth: 0, fontSize: 15, fontWeight: "800" },
+  activePlanAmount: { flexShrink: 1, fontSize: 12, fontWeight: "600" },
   subscriptionTrailing: { flexDirection: "row", alignItems: "center", gap: 8 },
   statusBadge: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 5 },
   statusDot: { width: 6, height: 6, borderRadius: 3 },

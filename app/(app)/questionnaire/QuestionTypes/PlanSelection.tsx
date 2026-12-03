@@ -28,6 +28,7 @@ interface PlanSelectionProps {
   };
   onCustomChange?: (field: string, value: string) => void;
   racePrediction?: RacePrediction | null;
+  onSelectSuggestedTime?: (time: string) => void;
   isRacePredictionLoading?: boolean;
   racePredictionError?: string | null;
   distanceError?: string;
@@ -47,6 +48,7 @@ const PlanSelection: React.FC<PlanSelectionProps> = ({
   customValues,
   onCustomChange,
   racePrediction,
+  onSelectSuggestedTime,
   isRacePredictionLoading,
   racePredictionError,
   distanceError,
@@ -78,6 +80,7 @@ const PlanSelection: React.FC<PlanSelectionProps> = ({
         prediction={racePrediction}
         isLoading={isRacePredictionLoading}
         error={racePredictionError}
+        onSelectTime={onSelectSuggestedTime}
       />
     </View>
   );

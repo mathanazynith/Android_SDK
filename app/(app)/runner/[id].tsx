@@ -2,9 +2,9 @@ import { Feather, Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert,
   ActivityIndicator,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Pressable,
@@ -23,12 +23,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Avatar } from "../../../components/Avatar";
 import { RunningLoader } from "../../../components/common/RunningLoader";
+import { Alert } from "../../../src/components/ThemedAlert";
 import { FeedPostCard, formatDistance, sortSocialPosts } from "../../../components/social/FeedPostCard";
 import { PostCommentsModal } from "../../../components/social/PostInteractionModals";
 import ActivitySplitsModal from "../../../components/ActivitySplitsModal";
 import OriginZoomModal from "../../../components/navigation/OriginZoomModal";
 import { useTheme } from "../../../contexts/ThemeContext";
-import { getBackendErrorMessage } from "../../../service/api";
+import { getBackendErrorMessage, resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
 import {
   connectionsAPI,
@@ -46,7 +47,12 @@ import {
 import { publishSocialPostDeleted, publishSocialPostPatch, subscribeToSocialPostChanges } from "../../../src/services/socialPostEvents";
 import type { ActivitySegmentSplits } from "../../../src/types/activity";
 import { formatDurationHhMmSs } from "../../../src/utils/splitFormatters";
-import type { DashboardLaunchOrigin } from "../../../components/navigation/dashboardLaunchTransition";
+import {
+  getTabLaunchParams,
+  launchFromView,
+  measureViewOrigin,
+  type DashboardLaunchOrigin,
+} from "../../../components/navigation/dashboardLaunchTransition";
 
 const reportReasons: { value: ContentReportReason; label: string }[] = [
   { value: "SPAM", label: "Spam or scam" },
@@ -85,15 +91,21 @@ export default function RunnerProfileScreen() {
   const userId = Number(id);
   const profileLoadRequestId = useRef(0);
   const [profile, setProfile] = useState<ConnectionProfile | null>(null);
+  const [profilePicturePreviewVisible, setProfilePicturePreviewVisible] = useState(false);
+  const [profilePicturePreviewOrigin, setProfilePicturePreviewOrigin] = useState<DashboardLaunchOrigin>();
+  const profilePictureButtonRef = useRef<View | null>(null);
+  const profilePictureUri = resolveApiUrl(profile?.avatar_url);
   const [canViewProfilePosts, setCanViewProfilePosts] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>("posts");
   const [profileConnections, setProfileConnections] = useState<ConnectionUser[]>([]);
   const [profileConnectionsLoading, setProfileConnectionsLoading] = useState(false);
   const [profileConnectionsLoadingMore, setProfileConnectionsLoadingMore] = useState(false);
+  const [connectionActionIds, setConnectionActionIds] = useState<Set<number>>(() => new Set());
   const [profileConnectionsError, setProfileConnectionsError] = useState<string | null>(null);
   const [profileConnectionsCursor, setProfileConnectionsCursor] = useState<string | null>(null);
   const [profileConnectionsHasMore, setProfileConnectionsHasMore] = useState(false);
   const profileConnectionsRequestId = useRef(0);
+  const pendingConnectionActionIds = useRef<Set<number>>(new Set());
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [postCursor, setPostCursor] = useState<string | null>(null);
   const [postsHasMore, setPostsHasMore] = useState(false);
@@ -106,8 +118,11 @@ export default function RunnerProfileScreen() {
   const [commentPost, setCommentPost] = useState<SocialPost | null>(null);
   const [comments, setComments] = useState<SocialComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsNextCursor, setCommentsNextCursor] = useState<string | null>(null);
+  const [loadingMoreComments, setLoadingMoreComments] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [commentText, setCommentText] = useState("");
+  const commentsLoadRequestId = useRef(0);
   const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
   const [editCaption, setEditCaption] = useState("");
   const [editVisibility, setEditVisibility] = useState<SocialPostVisibility>("PUBLIC");
@@ -137,6 +152,7 @@ export default function RunnerProfileScreen() {
   const [runnerOptionsVisible, setRunnerOptionsVisible] = useState(false);
   const [runnerOptionsOrigin, setRunnerOptionsOrigin] = useState<DashboardLaunchOrigin | undefined>();
   const runnerOptionsButtonRef = useRef<View>(null);
+  const viewProfileButtonRef = useRef<View>(null);
   const runnerOptionsExitActionRef = useRef<(() => void) | null>(null);
   const [blockConfirmVisible, setBlockConfirmVisible] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -376,6 +392,64 @@ export default function RunnerProfileScreen() {
     profileConnectionsLoadingMore,
   ]);
 
+  const performConnectionAction = useCallback(async (person: ConnectionUser) => {
+    if (!isOwnProfile || (activeTab !== "followers" && activeTab !== "following")
+      || pendingConnectionActionIds.current.has(person.id)) return;
+
+    const actionTab = activeTab;
+    if (!profileConnections.some((connection) => connection.id === person.id)) return;
+
+    pendingConnectionActionIds.current.add(person.id);
+    setConnectionActionIds(new Set(pendingConnectionActionIds.current));
+    setProfileConnectionsError(null);
+    setProfile((current) => current ? {
+      ...current,
+      followers_count: actionTab === "followers" ? Math.max(0, current.followers_count - 1) : current.followers_count,
+      following_count: actionTab === "following" ? Math.max(0, current.following_count - 1) : current.following_count,
+    } : current);
+
+    try {
+      const response = actionTab === "followers"
+        ? await connectionsAPI.removeFollower(person.id)
+        : await connectionsAPI.unfollow(person.id);
+      const updatedCounts = response.data.data;
+      setProfileConnections((current) => current.filter((connection) => connection.id !== person.id));
+      setProfile((current) => current ? {
+        ...current,
+        ...(actionTab === "followers" && typeof updatedCounts.followers_count === "number"
+          ? { followers_count: updatedCounts.followers_count }
+          : {}),
+        ...(actionTab === "following" && typeof updatedCounts.following_count === "number"
+          ? { following_count: updatedCounts.following_count }
+          : {}),
+      } : current);
+    } catch (actionError) {
+      setProfile((current) => current ? {
+        ...current,
+        followers_count: actionTab === "followers" ? current.followers_count + 1 : current.followers_count,
+        following_count: actionTab === "following" ? current.following_count + 1 : current.following_count,
+      } : current);
+      setProfileConnectionsError(getBackendErrorMessage(
+        actionError,
+        actionTab === "followers" ? "Unable to remove follower." : "Unable to unfollow account.",
+      ));
+    } finally {
+      pendingConnectionActionIds.current.delete(person.id);
+      setConnectionActionIds(new Set(pendingConnectionActionIds.current));
+    }
+  }, [activeTab, isOwnProfile, profileConnections]);
+
+  const confirmRemoveFollower = useCallback((person: ConnectionUser) => {
+    Alert.alert(
+      `Remove ${person.full_name || person.username}?`,
+      "They won't be notified, but will no longer follow you.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Remove follower", style: "destructive", onPress: () => void performConnectionAction(person) },
+      ],
+    );
+  }, [performConnectionAction]);
+
   const confirmBlock = useCallback(() => {
     if (!profile) return;
     runnerOptionsExitActionRef.current = () => setBlockConfirmVisible(true);
@@ -434,39 +508,110 @@ export default function RunnerProfileScreen() {
   }, [likingPostIds, patchPost]);
 
   const openComments = useCallback(async (post: SocialPost) => {
+    const requestId = ++commentsLoadRequestId.current;
     setCommentPost(post);
     setComments([]);
     setCommentText("");
+    setCommentsNextCursor(null);
+    setLoadingMoreComments(false);
     setCommentsLoading(true);
     try {
       const response = await socialAPI.getComments(post.id);
-      setComments(extractApiResults<SocialComment>(response.data));
+      if (commentsLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments(page.results);
+      setCommentsNextCursor(page.next_cursor ?? null);
     } catch (commentsError) {
-      Alert.alert("Unable to load comments", getBackendErrorMessage(commentsError));
+      if (commentsLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load comments", getBackendErrorMessage(commentsError));
+      }
     } finally {
-      setCommentsLoading(false);
+      if (commentsLoadRequestId.current === requestId) setCommentsLoading(false);
     }
   }, []);
 
-  const sendComment = useCallback(async () => {
-    if (!commentPost || !commentText.trim() || sendingComment) return;
+  const loadMoreComments = useCallback(async () => {
+    if (!commentPost || !commentsNextCursor || loadingMoreComments) return;
+    const requestId = commentsLoadRequestId.current;
+    const postId = commentPost.id;
+    setLoadingMoreComments(true);
+    try {
+      const response = await socialAPI.getComments(postId, commentsNextCursor);
+      if (commentsLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments((current) => {
+        const knownIds = new Set(current.map((comment) => comment.id));
+        return [...current, ...page.results.filter((comment) => !knownIds.has(comment.id))];
+      });
+      setCommentsNextCursor(page.next_cursor ?? null);
+    } catch (commentsError) {
+      if (commentsLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load more comments", getBackendErrorMessage(commentsError));
+      }
+    } finally {
+      if (commentsLoadRequestId.current === requestId) setLoadingMoreComments(false);
+    }
+  }, [commentPost, commentsNextCursor, loadingMoreComments]);
+
+  const closeComments = useCallback(() => {
+    commentsLoadRequestId.current += 1;
+    setCommentPost(null);
+    setCommentsLoading(false);
+    setLoadingMoreComments(false);
+  }, []);
+
+  const sendComment = useCallback(async (parentId?: number): Promise<SocialComment | null> => {
+    if (!commentPost || !commentText.trim() || sendingComment) return null;
     setSendingComment(true);
     try {
-      const response = await socialAPI.addComment(commentPost.id, commentText.trim());
+      const response = await socialAPI.addComment(commentPost.id, commentText.trim(), parentId);
       const createdComment = response.data.data;
-      setComments((current) => [createdComment, ...current]);
+      if (parentId === undefined) {
+        setComments((current) => [createdComment, ...current]);
+      } else {
+        setComments((current) => current.map((comment) => comment.id === parentId
+          ? { ...comment, reply_count: comment.reply_count + 1 }
+          : comment));
+      }
       patchPost(commentPost.id, {
         comment_count: createdComment.comment_count ?? commentPost.comment_count + 1,
       });
       setCommentText("");
+      return createdComment;
     } catch (commentError) {
       Alert.alert("Unable to add comment", getBackendErrorMessage(commentError));
+      return null;
     } finally {
       setSendingComment(false);
     }
   }, [commentPost, commentText, patchPost, sendingComment]);
 
-  const deleteComment = useCallback((comment: SocialComment) => {
+  const editComment = useCallback(async (comment: SocialComment, body: string): Promise<SocialComment | null> => {
+    if (sendingComment) return null;
+    setSendingComment(true);
+    try {
+      const response = await socialAPI.updateComment(comment.id, body);
+      return response.data.data;
+    } catch (commentError) {
+      Alert.alert("Unable to update comment", getBackendErrorMessage(commentError));
+      return null;
+    } finally {
+      setSendingComment(false);
+    }
+  }, [sendingComment]);
+
+  const handleCommentEdited = useCallback((comment: SocialComment) => {
+    if (comment.parent_id !== null) return;
+    setComments((current) => current.map((item) => item.id === comment.id ? comment : item));
+  }, []);
+
+  const handleCommentLikeChanged = useCallback((commentId: number, liked: boolean, likeCount: number) => {
+    setComments((current) => current.map((comment) => comment.id === commentId
+      ? { ...comment, liked_by_me: liked, like_count: likeCount }
+      : comment));
+  }, []);
+
+  const deleteComment = useCallback((comment: SocialComment, onDeleted?: () => void) => {
     if (!comment.can_delete || !commentPost) return;
     Alert.alert("Delete comment?", "This comment will be removed.", [
       { text: "Cancel", style: "cancel" },
@@ -476,16 +621,31 @@ export default function RunnerProfileScreen() {
         onPress: () => {
           void (async () => {
             const previousCount = commentPost.comment_count;
-            setComments((current) => current.filter((item) => item.id !== comment.id));
-            patchPost(commentPost.id, { comment_count: Math.max(0, previousCount - 1) });
+            const parentId = comment.parent_id;
+            const removedCount = parentId === null ? 1 + comment.reply_count : 1;
+            if (parentId === null) {
+              setComments((current) => current.filter((item) => item.id !== comment.id));
+            } else {
+              setComments((current) => current.map((item) => item.id === parentId
+                ? { ...item, reply_count: Math.max(0, item.reply_count - 1) }
+                : item));
+            }
+            patchPost(commentPost.id, { comment_count: Math.max(0, previousCount - removedCount) });
             try {
               const response = await socialAPI.deleteComment(commentPost.id, comment.id);
               const authoritativeCount = response.data?.data?.comment_count;
               if (Number.isFinite(authoritativeCount)) {
                 patchPost(commentPost.id, { comment_count: authoritativeCount });
               }
+              onDeleted?.();
             } catch (deleteError) {
-              setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+              if (parentId === null) {
+                setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+              } else {
+                setComments((current) => current.map((item) => item.id === parentId
+                  ? { ...item, reply_count: item.reply_count + 1 }
+                  : item));
+              }
               patchPost(commentPost.id, { comment_count: previousCount });
               Alert.alert("Unable to delete comment", getBackendErrorMessage(deleteError));
             }
@@ -658,8 +818,9 @@ export default function RunnerProfileScreen() {
 
   const openRunnerOptions = useCallback(() => {
     if (!profile || isOwnProfile) return;
-    runnerOptionsButtonRef.current?.measureInWindow((x, y, width, height) => {
-      setRunnerOptionsOrigin({ x, y, width, height });
+    measureViewOrigin(runnerOptionsButtonRef.current, (origin) => {
+      if (!origin) return;
+      setRunnerOptionsOrigin(origin);
       setRunnerOptionsVisible(true);
     });
   }, [isOwnProfile, profile]);
@@ -686,65 +847,90 @@ export default function RunnerProfileScreen() {
         ) : <View style={styles.iconButton} />}
       </View>
       {profile ? (
-        <View style={[styles.profileCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.profileTopRow}>
-            <View style={styles.profileIdentity}>
-              <Avatar name={profile.full_name || profile.username} imageUrl={profile.avatar_url || undefined} size={50} />
-              <View style={styles.profileCopy}>
-                <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{profile.full_name || profile.username}</Text>
-                <Text numberOfLines={1} style={[styles.username, { color: colors.textSecondary }]}>@{profile.username}</Text>
-                {profile.is_private ? <View style={styles.privateBadge}><Feather name="lock" size={11} color={colors.textSecondary} /><Text style={[styles.privateText, { color: colors.textSecondary }]}>Private account</Text></View> : null}
-              </View>
-            </View>
+        <View style={styles.profileHeader}>
+          <View style={styles.profileSummaryRow}>
+            <TouchableOpacity
+              ref={profilePictureButtonRef}
+              accessibilityRole={profilePictureUri ? "button" : undefined}
+              accessibilityLabel={profilePictureUri ? "View profile picture" : undefined}
+              onPress={() => {
+                if (!profilePictureUri) return;
+                launchFromView(profilePictureButtonRef.current, (origin) => {
+                  setProfilePicturePreviewOrigin(origin);
+                  setProfilePicturePreviewVisible(true);
+                });
+              }}
+              disabled={!profilePictureUri}
+              activeOpacity={profilePictureUri ? 0.85 : 1}
+            >
+              <Avatar name={profile.full_name || profile.username} imageUrl={profile.avatar_url || undefined} size={78} />
+            </TouchableOpacity>
             <View style={styles.countRow}>
-              <View style={styles.countButton}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="View followers"
+                onPress={() => selectProfileTab("followers")}
+                style={styles.countButton}
+              >
                 <Text style={[styles.countValue, { color: colors.text }]}>{profile.followers_count}</Text>
                 <Text style={[styles.countLabel, { color: colors.textSecondary }]}>Followers</Text>
-              </View>
-              <View style={styles.countButton}>
+              </TouchableOpacity>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="View following"
+                onPress={() => selectProfileTab("following")}
+                style={styles.countButton}
+              >
                 <Text style={[styles.countValue, { color: colors.text }]}>{profile.following_count}</Text>
                 <Text style={[styles.countLabel, { color: colors.textSecondary }]}>Following</Text>
-              </View>
+              </TouchableOpacity>
             </View>
+          </View>
+          <View style={styles.profileDetails}>
+            <Text style={[styles.name, { color: colors.text }]}>{profile.full_name || profile.username}</Text>
+            <Text style={[styles.username, { color: colors.textSecondary }]}>@{profile.username}</Text>
+            {profile.is_private ? <View style={styles.privateBadge}><Feather name="lock" size={11} color={colors.textSecondary} /><Text style={[styles.privateText, { color: colors.textSecondary }]}>Private account</Text></View> : null}
           </View>
         </View>
       ) : null}
-      {profile && canViewProfilePosts ? (
-        <View style={[styles.profileTabs, { borderBottomColor: colors.border }]}>
-          {([
-            { key: "posts", label: "Posts" },
-            { key: "followers", label: "Followers" },
-            { key: "following", label: "Following" },
-          ] as const).map((tab) => {
-            const selected = activeTab === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                onPress={() => selectProfileTab(tab.key)}
-                style={styles.profileTab}
-              >
-                <Text style={[styles.profileTabText, { color: selected ? colors.primary : colors.textSecondary }]}>
-                  {tab.label}
-                </Text>
-                {selected ? <View style={[styles.profileTabIndicator, { backgroundColor: colors.primary }]} /> : null}
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      ) : null}
       {isSelfProfileTabView ? (
+        <Pressable
+          ref={viewProfileButtonRef}
+          accessibilityRole="button"
+          accessibilityLabel="View Profile"
+          onPress={() => launchFromView(viewProfileButtonRef.current, (origin) => {
+            router.push({
+              pathname: "/(app)/profile-info",
+              params: getTabLaunchParams(origin),
+            });
+          })}
+          style={({ pressed }) => [
+            styles.viewProfileButton,
+            { backgroundColor: "#00E676" },
+            pressed && styles.viewProfileButtonPressed,
+          ]}
+        >
+          <Text style={[styles.viewProfileButtonText, { color: "#111111" }]}>View Profile</Text>
+          <Feather name="arrow-up-right" size={16} color="#111111" />
+        </Pressable>
+      ) : null}
+      {profile && activeTab !== "posts" ? (
         <TouchableOpacity
           accessibilityRole="button"
-          onPress={() => router.push("/(app)/profile/info")}
-          style={[styles.viewProfileButton, { backgroundColor: colors.primary }]}
+          accessibilityLabel="Back to posts"
+          onPress={() => selectProfileTab("posts")}
+          style={styles.backToPostsButton}
         >
-          <Text style={[styles.viewProfileButtonText, { color: colors.primaryText }]}>View Profile</Text>
-          <Feather name="arrow-up-right" size={16} color={colors.primaryText} />
+          <Feather name="arrow-left" size={17} color={colors.primary} />
+          <Text style={[styles.backToPostsText, { color: colors.primary }]}>Back to posts</Text>
         </TouchableOpacity>
       ) : null}
       {error ? <Text style={[styles.errorText, { color: "#E5484D" }]}>{error}</Text> : null}
+      {activeTab !== "posts" && profileConnectionsError ? (
+        <Text accessibilityRole="alert" style={[styles.errorText, { color: "#E5484D", paddingHorizontal: 14 }]}>
+          {profileConnectionsError}
+        </Text>
+      ) : null}
       {profile && canViewProfilePosts === false ? (
         <View style={styles.lockedBox}>
           <Feather name="lock" size={25} color={colors.textSecondary} />
@@ -775,31 +961,53 @@ export default function RunnerProfileScreen() {
     />
   ), [colors, handleLike, isSelfProfileTabView, likingPostIds, openComments, openPostDetails, openPostOptions, sharePost]);
 
-  const renderProfileConnection = useCallback(({ item }: { item: ConnectionUser }) => (
-    <TouchableOpacity
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${item.full_name || item.username}'s profile`}
-      onPress={() => router.push({
-        pathname: "/(app)/runner/[id]",
-        params: {
-          id: String(item.id),
-          ...(isSelfProfileTabView ? { selfProfile: "1" } : {}),
-        },
-      })}
-      style={[styles.connectionRow, { borderBottomColor: colors.border }]}
-    >
-      <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
-      <View style={styles.connectionCopy}>
-        <Text numberOfLines={1} style={[styles.connectionName, { color: colors.text }]}>
-          {item.full_name || item.username}
-        </Text>
-        <Text numberOfLines={1} style={[styles.connectionUsername, { color: colors.textSecondary }]}>
-          @{item.username}
-        </Text>
+  const renderProfileConnection = useCallback(({ item }: { item: ConnectionUser }) => {
+    const canManageConnection = isOwnProfile && (activeTab === "followers" || activeTab === "following");
+    const isBusy = connectionActionIds.has(item.id);
+    const actionLabel = activeTab === "followers" ? "Remove" : "Unfollow";
+    const actionColor = activeTab === "followers" ? "#E5484D" : "#1877F2";
+    return (
+      <View style={[styles.connectionRow, { borderBottomColor: colors.border }]}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${item.full_name || item.username}'s profile`}
+          onPress={() => router.push({
+            pathname: "/(app)/runner/[id]",
+            params: {
+              id: String(item.id),
+              ...(isSelfProfileTabView ? { selfProfile: "1" } : {}),
+            },
+          })}
+          style={styles.connectionProfileLink}
+        >
+          <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
+          <View style={styles.connectionCopy}>
+            <Text style={[styles.connectionName, { color: colors.text }]}>
+              {item.full_name || item.username}
+            </Text>
+            <Text style={[styles.connectionUsername, { color: colors.textSecondary }]}>
+              @{item.username}
+            </Text>
+          </View>
+          {!canManageConnection ? <Feather name="chevron-right" size={18} color={colors.textTertiary} /> : null}
+        </TouchableOpacity>
+        {canManageConnection ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`${actionLabel} ${item.full_name || item.username}`}
+            accessibilityState={{ disabled: isBusy }}
+            disabled={isBusy}
+            onPress={() => activeTab === "followers" ? confirmRemoveFollower(item) : void performConnectionAction(item)}
+            style={[styles.connectionActionButton, { borderColor: actionColor, backgroundColor: colors.surface }, isBusy && styles.connectionActionDisabled]}
+          >
+            {isBusy
+              ? <ActivityIndicator size="small" color={actionColor} />
+              : <Text style={[styles.connectionActionText, { color: actionColor }]}>{actionLabel}</Text>}
+          </TouchableOpacity>
+        ) : null}
       </View>
-      <Feather name="chevron-right" size={18} color={colors.textTertiary} />
-    </TouchableOpacity>
-  ), [colors, isSelfProfileTabView]);
+    );
+  }, [activeTab, colors, confirmRemoveFollower, connectionActionIds, isOwnProfile, isSelfProfileTabView, performConnectionAction]);
 
   const canShowContent = !profile || canViewProfilePosts !== false;
   return (
@@ -810,7 +1018,10 @@ export default function RunnerProfileScreen() {
             data={canShowContent ? posts : []}
             keyExtractor={(item) => String(item.id)}
             renderItem={renderPost}
-            contentContainerStyle={styles.pageContent}
+            contentContainerStyle={[
+              styles.pageContent,
+              isSelfProfileTabView && styles.pageContentWithBottomNav,
+            ]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadProfile(true)} tintColor={colors.primary} />}
             ListHeaderComponent={header}
             ListEmptyComponent={canShowContent && !loadingMore ? (
@@ -829,7 +1040,10 @@ export default function RunnerProfileScreen() {
             data={profileConnections}
             keyExtractor={(item) => String(item.id)}
             renderItem={renderProfileConnection}
-            contentContainerStyle={styles.pageContent}
+            contentContainerStyle={[
+              styles.pageContent,
+              isSelfProfileTabView && styles.pageContentWithBottomNav,
+            ]}
             ListHeaderComponent={header}
             ListEmptyComponent={profileConnectionsLoading ? (
               <ActivityIndicator style={styles.moreSpinner} size="small" color={colors.primary} />
@@ -857,20 +1071,29 @@ export default function RunnerProfileScreen() {
       <PostCommentsModal
         post={commentPost}
         comments={comments}
+        commentsNextCursor={commentsNextCursor}
         loading={commentsLoading}
+        loadingMoreComments={loadingMoreComments}
         sending={sendingComment}
         text={commentText}
         colors={colors}
         onTextChange={setCommentText}
-        onSend={() => void sendComment()}
-        onClose={() => setCommentPost(null)}
-        onCommentOptions={(comment) => {
+        onSend={(parentId) => sendComment(parentId)}
+        onEditComment={editComment}
+        onCommentEdited={handleCommentEdited}
+        onLikeChanged={handleCommentLikeChanged}
+        onLoadMoreComments={() => void loadMoreComments()}
+        onReportComment={(comment) => beginReport("COMMENT", comment.id)}
+        onClose={closeComments}
+        onCommentOptions={(comment, _anchor, onDeleted) => {
           const buttons: AlertButton[] = [
             { text: "Cancel", style: "cancel" },
-            { text: "Report comment", onPress: () => beginReport("COMMENT", comment.id) },
           ];
+          if (!comment.can_edit) {
+            buttons.push({ text: "Report comment", onPress: () => beginReport("COMMENT", comment.id) });
+          }
           if (comment.can_delete) {
-            buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) });
+            buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment, onDeleted) });
           }
           Alert.alert("Comment options", "Choose an action for this comment.", buttons);
         }}
@@ -1202,6 +1425,39 @@ export default function RunnerProfileScreen() {
         </View>
         </KeyboardAvoidingView>
       </Modal>
+      <OriginZoomModal
+        visible={profilePicturePreviewVisible && Boolean(profilePictureUri)}
+        transparent
+        launchOrigin={profilePicturePreviewOrigin}
+        onRequestClose={() => setProfilePicturePreviewVisible(false)}
+        onExitComplete={() => setProfilePicturePreviewOrigin(undefined)}
+        statusBarTranslucent
+      >
+        <View style={styles.profilePicturePreviewBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setProfilePicturePreviewVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close profile picture preview"
+          />
+          {profilePictureUri ? (
+            <Image
+              source={{ uri: profilePictureUri }}
+              style={styles.profilePicturePreviewImage}
+              resizeMode="contain"
+              accessibilityLabel={`${profile?.full_name || profile?.username || "Runner"}'s profile picture`}
+            />
+          ) : null}
+          <TouchableOpacity
+            style={styles.profilePicturePreviewCloseButton}
+            onPress={() => setProfilePicturePreviewVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close profile picture preview"
+          >
+            <Feather name="x" size={24} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
+      </OriginZoomModal>
     </SafeAreaView>
   );
 }
@@ -1210,31 +1466,37 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   pageContent: { paddingBottom: 36 },
+  pageContentWithBottomNav: { paddingBottom: 120 },
   topBar: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   pageTitle: { flex: 1, fontSize: 18, fontWeight: "800", textAlign: "center" },
   iconButton: { width: 38, height: 38, alignItems: "center", justifyContent: "center" },
-  profileCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, padding: 12, marginHorizontal: 8, marginTop: 6 },
-  profileTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  profileIdentity: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9 },
-  profileCopy: { flex: 1, minWidth: 0 },
-  name: { fontSize: 15, fontWeight: "800" },
+  profileHeader: { marginHorizontal: 16, marginTop: 14 },
+  profileSummaryRow: { flexDirection: "row", alignItems: "center", gap: 18 },
+  profileDetails: { marginTop: 12, gap: 2 },
+  name: { fontSize: 16, fontWeight: "800" },
   username: { fontSize: 12, marginTop: 2 },
   privateBadge: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 5 },
   privateText: { fontSize: 11 },
-  countRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  countButton: { minWidth: 54, alignItems: "center", paddingVertical: 4, paddingHorizontal: 2 },
-  countValue: { fontSize: 15, fontWeight: "800" },
-  countLabel: { fontSize: 10, marginTop: 2 },
-  profileTabs: { minHeight: 50, flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth, marginTop: 12 },
-  profileTab: { flex: 1, minHeight: 50, alignItems: "center", justifyContent: "center" },
-  profileTabText: { fontSize: 14, fontWeight: "700" },
-  profileTabIndicator: { position: "absolute", bottom: 0, left: 0, right: 0, height: 2 },
-  connectionRow: { minHeight: 66, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14 },
+  countRow: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "space-around", gap: 8 },
+  countButton: { flex: 1, minWidth: 0, alignItems: "center", paddingVertical: 8, paddingHorizontal: 4 },
+  countValue: { fontSize: 18, fontWeight: "700" },
+  countLabel: { fontSize: 12, marginTop: 3 },
+  backToPostsButton: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 16, marginTop: 8 },
+  backToPostsText: { fontSize: 14, fontWeight: "700" },
+  connectionRow: { minHeight: 66, flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14 },
+  connectionProfileLink: { flex: 1, minWidth: 0, minHeight: 66, flexDirection: "row", alignItems: "center", gap: 12 },
+  connectionActionButton: { minWidth: 78, height: 34, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 9 },
+  connectionActionDisabled: { opacity: 0.55 },
+  connectionActionText: { fontSize: 12, fontWeight: "700" },
   connectionCopy: { flex: 1, minWidth: 0, gap: 3 },
-  connectionName: { fontSize: 14, fontWeight: "700" },
-  connectionUsername: { fontSize: 12 },
-  viewProfileButton: { width: "100%", minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 22, marginTop: 16 },
+  connectionName: { flexShrink: 1, minWidth: 0, fontSize: 14, fontWeight: "700" },
+  connectionUsername: { flexShrink: 1, minWidth: 0, fontSize: 12 },
+  viewProfileButton: { alignSelf: "stretch", minHeight: 48, marginHorizontal: 16, marginTop: 14, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 10 },
+  viewProfileButtonPressed: { opacity: 0.9, transform: [{ scale: 0.99 }] },
   viewProfileButtonText: { fontSize: 14, fontWeight: "700" },
+  profilePicturePreviewBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.94)", alignItems: "center", justifyContent: "center" },
+  profilePicturePreviewImage: { width: "100%", height: "100%" },
+  profilePicturePreviewCloseButton: { position: "absolute", top: 54, right: 20, width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.16)" },
   errorText: { fontSize: 12, lineHeight: 17, marginVertical: 10 },
   lockedBox: { alignItems: "center", paddingHorizontal: 28, paddingVertical: 42 },
   emptyBox: { alignItems: "center", paddingVertical: 28 },

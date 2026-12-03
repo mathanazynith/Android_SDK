@@ -2,10 +2,11 @@ import { Alert } from '@/components/ThemedAlert';
 import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { BackHandler, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import RazorpayCheckout from 'react-native-razorpay';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RunningLoader } from '../../../components/common/RunningLoader';
+import { useTabZoomTransitionClose } from '../../../components/navigation/TabZoomTransition';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { getBackendErrorMessage } from '../../../service/api';
 import { useAuth } from '../../../service/auth';
@@ -31,6 +32,7 @@ const formatPrice = (price: Pick<SubscriptionPricing, 'amount' | 'currency'>) =>
 
 export default function SubscriptionScreen() {
   const { colors, isDark } = useTheme();
+  const closeTransition = useTabZoomTransitionClose();
   const { user } = useAuth();
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [current, setCurrent] = useState<UserSubscription | null>(null);
@@ -68,6 +70,23 @@ export default function SubscriptionScreen() {
   }, []);
 
   useFocusEffect(useCallback(() => { void loadData(); }, [loadData]));
+
+  const handleClose = useCallback(() => {
+    const close = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace('/(app)/profile/info');
+    };
+    if (closeTransition) closeTransition(close);
+    else close();
+  }, [closeTransition]);
+
+  useFocusEffect(useCallback(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleClose();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [handleClose]));
 
   const currentIsActive = Boolean(current && ACTIVE_STATUSES.has(current.status));
   const currentStatus = current?.status.trim().toLowerCase().replaceAll('_', ' ') ?? '';
@@ -212,7 +231,7 @@ export default function SubscriptionScreen() {
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.safeArea, { backgroundColor: colors.background }]}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={[styles.backButton, { backgroundColor: colors.surfaceRaised }]} accessibilityRole="button" accessibilityLabel="Go back">
+        <TouchableOpacity onPress={handleClose} style={[styles.backButton, { backgroundColor: colors.surfaceRaised }]} accessibilityRole="button" accessibilityLabel="Go back">
           <Feather name="chevron-left" size={24} color={colors.text} />
         </TouchableOpacity>
         <View style={styles.headerCopy}>

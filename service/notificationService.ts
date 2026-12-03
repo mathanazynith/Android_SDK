@@ -22,10 +22,193 @@ export interface NotificationPage {
   results: AppNotification[];
 }
 
-export const getNotificationDestination = (
+const normalizeNotificationType = (type: unknown): string =>
+  typeof type === 'string'
+    ? type.trim().toUpperCase().replace(/[\s-]+/g, '_')
+    : '';
+
+const getPositiveId = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const getIdFromPayload = (
+  data: Record<string, unknown>,
+  keys: string[],
+  nestedObjectKeys: string[] = [],
+): number | null => {
+  for (const key of keys) {
+    const id = getPositiveId(data[key]);
+    if (id !== null) return id;
+  }
+
+  for (const nestedObjectKey of nestedObjectKeys) {
+    const record = data[nestedObjectKey];
+    if (!isObject(record)) continue;
+    for (const key of keys) {
+      const nestedId = getPositiveId(record[key]);
+      if (nestedId !== null) return nestedId;
+    }
+    const nestedId = getPositiveId(record.id);
+    if (nestedId !== null) return nestedId;
+  }
+  return null;
+};
+
+const FOLLOW_NOTIFICATION_TYPES = new Set([
+  'FOLLOW',
+  'FOLLOWED',
+  'FOLLOWER',
+  'NEW_FOLLOWER',
+  'STARTED_FOLLOWING',
+  'STARTED_FOLLOWING_YOU',
+  'USER_FOLLOWED',
+  'NEW_FOLLOWER_NOTIFICATION',
+  'FOLLOW_REQUEST',
+  'NEW_FOLLOW_REQUEST',
+  'FOLLOW_REQUEST_RECEIVED',
+  'FOLLOW_REQUESTED',
+  'FOLLOW_REQUEST_ACCEPTED',
+  'ACCEPTED_FOLLOW_REQUEST',
+  'FOLLOW_ACCEPTED',
+]);
+
+const COMMENT_NOTIFICATION_TYPES = new Set([
+  'COMMENT',
+  'NEW_COMMENT',
+  'POST_COMMENT',
+  'NEW_POST_COMMENT',
+  'COMMENT_ON_POST',
+  'COMMENTED_ON_POST',
+  'POST_COMMENTED',
+  'COMMENT_REPLIED',
+]);
+
+const LIKE_NOTIFICATION_TYPES = new Set([
+  'LIKE',
+  'NEW_LIKE',
+  'POST_LIKE',
+  'POST_LIKED',
+  'NEW_POST_LIKE',
+  'LIKE_ON_POST',
+]);
+
+const COMMENT_LIKE_NOTIFICATION_TYPES = new Set(['COMMENT_LIKED']);
+
+const MENTION_NOTIFICATION_TYPES = new Set([
+  'MENTION',
+  'MENTIONED',
+  'POST_MENTION',
+  'COMMENT_MENTION',
+  'COMMENT_MENTIONED',
+]);
+
+const SHARE_NOTIFICATION_TYPES = new Set(['POST_SHARED']);
+
+const getSocialNotificationKind = (
   type: string,
+  data: Record<string, unknown>,
+): 'follow' | 'comment' | 'comment_like' | 'like' | 'mention' | 'share' | null => {
+  if (FOLLOW_NOTIFICATION_TYPES.has(type)) return 'follow';
+  if (COMMENT_NOTIFICATION_TYPES.has(type)) return 'comment';
+  if (COMMENT_LIKE_NOTIFICATION_TYPES.has(type)) return 'comment_like';
+  if (LIKE_NOTIFICATION_TYPES.has(type)) return 'like';
+  if (MENTION_NOTIFICATION_TYPES.has(type)) return 'mention';
+  if (SHARE_NOTIFICATION_TYPES.has(type)) return 'share';
+
+  const message = [type, data.title, data.body, data.message]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+    .toLowerCase();
+
+  if (/\baccepted your follow request\b|\bfollow request accepted\b/.test(message)) return 'follow';
+  if (/\bnew follow request\b|\bsent you a follow request\b|\brequested to follow you\b/.test(message)) return 'follow';
+  if (/\bstarted following you\b|\bnew follower\b|\bfollowed you\b/.test(message)) return 'follow';
+  if (/\bmentioned you\b|\byou were mentioned\b|\btagged you\b/.test(message)) return 'mention';
+  if (/\bcommented on\b|\bnew comment\b|\breplied to your comment\b/.test(message)) return 'comment';
+  if (/\bliked your\b|\bnew like\b/.test(message)) return 'like';
+  return null;
+};
+
+export const getNotificationDestination = (
+  rawType: unknown,
   data: Record<string, unknown> = {},
 ): string | null => {
+  const type = normalizeNotificationType(rawType);
+  const socialKind = getSocialNotificationKind(type, data);
+
+  if (socialKind === 'follow') {
+    const userId = getIdFromPayload(data, [
+      'user_id',
+      'userId',
+      'follower_id',
+      'followerId',
+      'follower_user_id',
+      'followerUserId',
+      'actor_id',
+      'actorId',
+      'sender_id',
+      'senderId',
+      'requester_id',
+      'requesterId',
+      'from_user_id',
+      'fromUserId',
+      'profile_id',
+      'profileId',
+    ], ['actor', 'follower', 'requester', 'sender', 'user', 'profile', 'initiator']);
+    return userId === null ? null : `/(app)/runner/${userId}`;
+  }
+
+  if (
+    socialKind === 'comment'
+    || socialKind === 'comment_like'
+    || socialKind === 'like'
+    || socialKind === 'mention'
+    || socialKind === 'share'
+  ) {
+    const postId = getIdFromPayload(data, [
+      'post_id',
+      'postId',
+      'social_post_id',
+      'socialPostId',
+      'target_post_id',
+      'targetPostId',
+    ]);
+    if (postId === null) return null;
+
+    const commentId = getIdFromPayload(data, [
+      'comment_id',
+      'commentId',
+      'social_comment_id',
+      'socialCommentId',
+      'target_comment_id',
+      'targetCommentId',
+    ]);
+    const parentCommentId = getIdFromPayload(data, [
+      'parent_id',
+      'parentId',
+      'parent_comment_id',
+      'parentCommentId',
+    ]);
+    const target = socialKind === 'comment'
+      || socialKind === 'comment_like'
+      || (socialKind === 'mention' && commentId !== null)
+      ? 'comments'
+      : 'feed';
+    const commentParam = commentId === null ? '' : `&notificationCommentId=${commentId}`;
+    const parentCommentParam = parentCommentId === null
+      ? ''
+      : `&notificationParentCommentId=${parentCommentId}`;
+    return `/(app)/social?notificationPostId=${postId}&notificationTarget=${target}${commentParam}${parentCommentParam}`;
+  }
+
   switch (type) {
     case 'PLAN_ENDING':
     case 'PLAN_UPDATED_BY_ADMIN':
@@ -39,18 +222,8 @@ export const getNotificationDestination = (
     case 'PASSWORD_CHANGED':
       return '/(app)/dashboard';
     case 'RUN_SAVED_OTHER_DEVICE': {
-      const activityId = data.activity_id;
-      if (typeof activityId === 'number' && Number.isSafeInteger(activityId) && activityId > 0) {
-        return `/(app)/activity/${activityId}`;
-      }
-      if (
-        typeof activityId === 'string' &&
-        /^\d+$/.test(activityId) &&
-        Number.isSafeInteger(Number(activityId)) &&
-        Number(activityId) > 0
-      ) {
-        return `/(app)/activity/${activityId}`;
-      }
+      const activityId = getIdFromPayload(data, ['activity_id', 'activityId']);
+      if (activityId !== null) return `/(app)/activity/${activityId}`;
       return '/(app)/activity';
     }
     case 'GENERAL':
@@ -63,9 +236,6 @@ export const getNotificationDestination = (
 let deviceIdRequest: Promise<string> | null = null;
 let registeredDeviceKey: string | null = null;
 const pendingRegistrations = new Map<string, Promise<void>>();
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const parseNotification = (value: unknown): AppNotification => {
   if (!isObject(value)) throw new Error('Invalid notification item received.');

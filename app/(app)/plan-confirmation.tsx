@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RunningLoader } from '../../components/common/RunningLoader';
+import AssessmentScreenBackground from '../../components/AssessmentScreenBackground';
 import { useQuestionnaire } from '../../contexts/QuestionnaireContext';
 import { BRAND_GREEN, useTheme } from '../../contexts/ThemeContext';
 import type { CurrentWorkout } from '../../service/workoutPlan';
@@ -182,7 +183,8 @@ export default function PlanConfirmationScreen() {
   const recommendation = assessmentResult?.recommendation;
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <View style={[styles.container, { backgroundColor: 'transparent' }]}>
+      <AssessmentScreenBackground />
       <View style={[styles.header, { paddingTop: Math.max(16, insets.top + 8) }]}>
         <View style={[styles.headerIcon, { backgroundColor: colors.selected }]}>
           <Feather name="check-circle" size={30} color={BRAND_GREEN} />

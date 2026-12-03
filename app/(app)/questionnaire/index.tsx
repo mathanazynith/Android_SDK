@@ -2,7 +2,6 @@ import { Feather } from "@expo/vector-icons";
 import { router } from "expo-router";
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Animated,
   TextInput as RNTextInput,
   ScrollView,
   StyleSheet,
@@ -24,6 +23,7 @@ import EventRegistration, { RacePredictionCard, type RacePrediction } from "../.
 import MotionEntrance from "../../../components/MotionEntrance";
 import { ScrollTimePicker } from "../../../components/ScrollTimePicker";
 import { RunningLoader } from "../../../components/common/RunningLoader";
+import AssessmentScreenBackground from "../../../components/AssessmentScreenBackground";
 import { useQuestionnaire } from "../../../contexts/QuestionnaireContext";
 import { BRAND_GREEN, useTheme } from "../../../contexts/ThemeContext";
 import { assessmentAPI } from "../../../service/api";
@@ -37,7 +37,6 @@ import {
 } from "../../../utils/questionnaireValidation";
 import { calculatePace, timeToSeconds } from "../../../utils/validators";
 
-const AnimatedTouchableOpacity = Animated.createAnimatedComponent(TouchableOpacity);
 const AnimatedAnswerOption = Reanimated.createAnimatedComponent(TouchableOpacity);
 
 const AssessmentProgressFill = ({ progress }: { progress: number }) => {
@@ -65,35 +64,24 @@ const AssessmentNextButton = ({
   disabledTextColor: string;
   onPress: () => void;
 }) => {
-  const [opacity] = useState(() => new Animated.Value(disabled ? 0.42 : 1));
-
-  useEffect(() => {
-    const animation = Animated.timing(opacity, {
-      toValue: disabled ? 0.42 : 1,
-      duration: 220,
-      useNativeDriver: true,
-    });
-    animation.start();
-    return () => animation.stop();
-  }, [disabled, opacity]);
-
   return (
-    <AnimatedTouchableOpacity
+    <TouchableOpacity
       style={[
         styles.button,
         styles.nextButton,
         { backgroundColor },
-        { opacity },
+        { opacity: disabled ? 0.42 : 1 },
       ]}
       onPress={onPress}
       disabled={disabled}
+      activeOpacity={1}
       accessibilityState={{ disabled }}
     >
       <Text style={[styles.buttonText, disabled && { color: disabledTextColor }]}>
         {isSubmitting ? "Submitting..." : "Next"}
       </Text>
       <Feather name="arrow-right" size={18} color={disabled ? disabledTextColor : "#1A1A1A"} />
-    </AnimatedTouchableOpacity>
+    </TouchableOpacity>
   );
 };
 
@@ -175,6 +163,7 @@ const QuestionField = ({
   minimumEventDate,
   isRacePredictionLoading,
   racePredictionError,
+  backendValidationMessages = [],
   localValidationMessages = [],
 }: any) => {
   const { colors } = useTheme();
@@ -232,19 +221,6 @@ const QuestionField = ({
         selectedRunningDayLabels.has(String(option.label ?? option.text ?? "").trim().toLowerCase())
       )
     : options ?? [];
-
-  const runningDaysCountQuestion = allQuestions?.find((candidate: any) =>
-    /how many days per week.*run/.test(String(candidate.question ?? "").toLowerCase())
-  );
-  const selectedRunningDaysCountValue = getStoredAnswer(runningDaysCountQuestion);
-  const selectedRunningDaysCountOption = runningDaysCountQuestion?.options?.find(
-    (option: any) => String(option.value) === String(selectedRunningDaysCountValue)
-  );
-  const selectedRunningDaysLimit = Number(
-    selectedRunningDaysCountOption?.numeric_value ??
-      selectedRunningDaysCountOption?.label ??
-      selectedRunningDaysCountValue
-  );
 
   const resolveComputedValue = () => {
     const responseCandidates = [
@@ -413,12 +389,6 @@ const QuestionField = ({
                     let newVal = Array.isArray(value) ? [...value] : [];
                     if (selected) {
                       newVal = newVal.filter(v => v !== opt.value);
-                    } else if (
-                      isRunningDaysQuestion &&
-                      Number.isFinite(selectedRunningDaysLimit) &&
-                      newVal.length >= selectedRunningDaysLimit
-                    ) {
-                      return;
                     } else {
                       newVal.push(opt.value);
                     }
@@ -433,6 +403,12 @@ const QuestionField = ({
               );
             })}
           </View>
+          {isRunningDaysQuestion && backendValidationMessages[0] ? (
+            <View style={styles.validationTooltip} accessibilityRole="alert">
+              <Feather name="info" size={16} color="#A33A18" />
+              <Text style={styles.validationTooltipText}>{backendValidationMessages[0]}</Text>
+            </View>
+          ) : null}
         </View>
       );
 
@@ -605,6 +581,7 @@ const QuestionField = ({
             racePrediction={racePrediction}
             isRacePredictionLoading={isRacePredictionLoading}
             racePredictionError={racePredictionError}
+            onSelectSuggestedTime={(time) => onCustomChange(id, "time", time)}
           />
         </View>
       );
@@ -662,6 +639,10 @@ export default function QuestionnaireScreen() {
   const [racePrediction, setRacePrediction] = useState<RacePrediction | null>(null);
   const [isRacePredictionLoading, setIsRacePredictionLoading] = useState(false);
   const [racePredictionError, setRacePredictionError] = useState<string | null>(null);
+  const [liveSelectionErrors, setLiveSelectionErrors] = useState<Record<string, string[]>>({});
+  const [isLiveSelectionValidationPending, setIsLiveSelectionValidationPending] = useState(false);
+  const [isLiveSelectionReady, setIsLiveSelectionReady] = useState(true);
+  const liveSelectionValidationRequest = React.useRef(0);
   const racePredictionRequestId = React.useRef(0);
 
   const getQuestionValidationMessages = (question: Question): string[] => {
@@ -673,7 +654,10 @@ export default function QuestionnaireScreen() {
       .map((key) => String(key ?? "").trim().toLowerCase())
       .filter(Boolean);
 
-    return keys.flatMap((key) => validationErrors[key] ?? []);
+    return keys.flatMap((key) => [
+      ...(validationErrors[key] ?? []),
+      ...(liveSelectionErrors[key] ?? []),
+    ]);
   };
   const availableEventDate = getAvailableEventDate(racePrediction);
   const racePredictionValidationMessage = getUnsupportedRacePredictionMessage(racePrediction);
@@ -807,6 +791,11 @@ export default function QuestionnaireScreen() {
       : (isCompleteCandidate(eventCandidate) ? eventCandidate : null);
 
     const requestId = ++racePredictionRequestId.current;
+    // Never render a previous goal's validation result against the newly
+    // selected time while the backend is checking the updated candidate.
+    setRacePrediction(null);
+    setRacePredictionError(null);
+    setIsRacePredictionLoading(Boolean(assessmentId && candidate));
     const timer = setTimeout(async () => {
       if (requestId !== racePredictionRequestId.current) return;
       if (!assessmentId || !candidate) {
@@ -818,36 +807,47 @@ export default function QuestionnaireScreen() {
 
       setIsRacePredictionLoading(true);
       setRacePredictionError(null);
-      const answers = [candidate.dateQuestion, candidate.startQuestion, candidate.distanceQuestion, candidate.timeQuestion]
-        .filter((question, index, list): question is Question => Boolean(question) && list.indexOf(question) === index)
-        .map((question) => {
-          const answer = answerFor(question);
-          return {
-            question_id: Number(question.backendId ?? getNumericId(question.id)),
-            value: answer?.value,
-            unit: answer?.unit ?? null,
-            custom_values: answer?.customValues ?? {},
-          };
-        });
+      // Match iOS: send the answerable questions from the current page using
+      // the same shape as answer submission, so backend validators see the
+      // complete temporary page state (including selected custom options).
+      const temporaryAnswers = currentPageQuestions.flatMap((question) => {
+        if (question.type === "computed") return [];
+        const answer = answerFor(question);
+        if (!answer || answer.value === undefined || answer.value === null || answer.value === "") return [];
+
+        let value = answer.value;
+        if (typeof value === "string" && question.type === "time") {
+          value = value.replace(/[: ]+$/, "").trim();
+        }
+        let customValues: Record<string, any> | null = answer.customValues ?? null;
+        if (customValues && ("__goalOption" in customValues || "__goalSourceTime" in customValues)) {
+          customValues = { ...customValues };
+          delete customValues.__goalOption;
+          delete customValues.__goalSourceTime;
+        }
+        const selectedOption = question.options?.find((option) => String(option.id) === String(value));
+        if (selectedOption?.requires_input) {
+          const distance = customValues?.distance ?? customValues?.targetDistance;
+          const unit = customValues?.unit || "km";
+          customValues = distance
+            ? { [String(selectedOption.id)]: { value: String(distance), unit } }
+            : null;
+        } else if (customValues && Object.keys(customValues).length === 0) {
+          customValues = null;
+        }
+
+        return [{
+          question_id: Number(question.backendId ?? getNumericId(question.id)),
+          value,
+          unit: answer.unit ?? null,
+          custom_values: customValues,
+        }];
+      });
 
       try {
         const response = await assessmentAPI.checkAPI(assessmentId, {
-          event_date: candidate.date,
-          target_date: candidate.date,
-          // The check endpoint's goal validator consumes these generic date
-          // keys for both assessment paths; keep the event aliases as well so
-          // event registration retains its own context.
-          goal_achievement_date: candidate.date,
-          training_start_date: candidate.startDate,
-          start_training_date: candidate.startDate,
-          target_distance_km: candidate.distanceKm,
           goal_time: candidate.goalTime,
-          ...(candidate.kind === "event" ? {
-            event_distance_km: candidate.distanceKm,
-            event_target_time: candidate.goalTime,
-            target_time: candidate.goalTime,
-          } : { target_time: candidate.goalTime }),
-          answers,
+          temporary_answers: temporaryAnswers,
         });
         if (requestId !== racePredictionRequestId.current) return;
         const data = response.data?.prediction ?? response.data;
@@ -863,14 +863,106 @@ export default function QuestionnaireScreen() {
       } finally {
         if (requestId === racePredictionRequestId.current) setIsRacePredictionLoading(false);
       }
-    }, 450);
+    }, 120);
 
     return () => clearTimeout(timer);
   }, [assessmentId, questions, currentPageQuestions, allAnswers, user?.profile?.distance_unit]);
 
+  const backendConfiguredSelectionQuestion = currentPageQuestions.find((question) =>
+    question.type === "multiple"
+    && Boolean(
+      question.selection_count_source_id
+      || question.validate_consecutive_selections
+      || question.selection_subset_source_id
+    )
+  );
+
+  useEffect(() => {
+    const question = backendConfiguredSelectionQuestion;
+    const requestId = ++liveSelectionValidationRequest.current;
+    if (!assessmentId || !question) {
+      setLiveSelectionErrors({});
+      setIsLiveSelectionValidationPending(false);
+      setIsLiveSelectionReady(true);
+      return;
+    }
+
+    const questionKey = String(question.backendId ?? getNumericId(question.id));
+    setLiveSelectionErrors((previous) => {
+      const next = { ...previous };
+      delete next[String(question.slug ?? "").toLowerCase()];
+      delete next[questionKey.toLowerCase()];
+      return next;
+    });
+    setIsLiveSelectionValidationPending(true);
+    setIsLiveSelectionReady(false);
+
+    const timer = setTimeout(async () => {
+      const answers = currentPageQuestions.flatMap((item) => {
+        if (item.type === "computed") return [];
+        const key = String(item.backendId ?? getNumericId(item.id));
+        const answer = currentPageAnswers[key];
+        if (!answer && item.id !== question.id) return [];
+        let value = answer?.value ?? (item.id === question.id ? [] : undefined);
+        if (Array.isArray(value)) {
+          value = value.map((entry) => /^\d+$/.test(String(entry)) ? Number(entry) : entry);
+        } else if (typeof value === "string" && /^\d+$/.test(value)) {
+          value = Number(value);
+        }
+        return [{
+          question_id: Number(key),
+          value,
+          unit: answer?.unit ?? null,
+          custom_values: answer?.customValues ?? null,
+        }];
+      });
+
+      try {
+        const response = await assessmentAPI.validateAnswers(assessmentId, answers);
+        if (requestId !== liveSelectionValidationRequest.current) return;
+        const data = response.data ?? {};
+        const errors: Array<Record<string, any>> = Array.isArray(data.validation_errors)
+          ? data.validation_errors
+          : [];
+        const mapped: Record<string, string[]> = {};
+        errors.forEach((item) => {
+          const target = String(
+            item?.target_question
+              ?? item?.question_slug
+              ?? item?.metadata?.target_question
+              ?? item?.metadata?.question_slug
+              ?? question.slug
+              ?? questionKey
+          ).trim().toLowerCase();
+          const message = String(item?.message ?? item?.error ?? item?.detail ?? "").trim();
+          if (message) mapped[target] = [...(mapped[target] ?? []), message];
+        });
+        setLiveSelectionErrors(mapped);
+        setIsLiveSelectionReady(data.ready !== false);
+      } catch (validationError: any) {
+        if (requestId !== liveSelectionValidationRequest.current) return;
+        const backendErrors = validationError?.response?.data?.validation_errors;
+        const message = Array.isArray(backendErrors)
+          ? String(backendErrors[0]?.message ?? backendErrors[0]?.detail ?? "").trim()
+          : "";
+        setLiveSelectionErrors(message
+          ? { [String(question.slug ?? questionKey).toLowerCase()]: [message] }
+          : { [String(question.slug ?? questionKey).toLowerCase()]: ["Unable to validate this selection. Please try again."] });
+        setIsLiveSelectionReady(false);
+      } finally {
+        if (requestId === liveSelectionValidationRequest.current) {
+          setIsLiveSelectionValidationPending(false);
+        }
+      }
+    }, 120);
+
+    return () => clearTimeout(timer);
+  }, [assessmentId, backendConfiguredSelectionQuestion, currentPageAnswers, currentPageQuestions]);
+
   if (isLoading) {
     return (
-      <View style={styles.centerContainer}>
+      <View style={[styles.centerContainer, { backgroundColor: "transparent" }]}>
+        <AssessmentScreenBackground />
         <RunningLoader size={64} label="Loading assessment..." />
       </View>
     );
@@ -879,14 +971,16 @@ export default function QuestionnaireScreen() {
   if (!currentNavigation || !questions.length) {
     if (!error) {
       return (
-        <View style={styles.centerContainer}>
+        <View style={[styles.centerContainer, { backgroundColor: "transparent" }]}>
+          <AssessmentScreenBackground />
           <RunningLoader size={64} label="Loading assessment..." />
         </View>
       );
     }
 
     return (
-      <View style={[styles.centerContainer, { paddingTop: insets.top }]}>
+      <View style={[styles.centerContainer, { paddingTop: insets.top, backgroundColor: "transparent" }]}>
+        <AssessmentScreenBackground />
         <Text style={styles.errorText}>{error}</Text>
         <TouchableOpacity style={styles.retryButton} onPress={() => void reset()}>
           <Text style={styles.retryText}>Retry</Text>
@@ -909,7 +1003,32 @@ export default function QuestionnaireScreen() {
     unit?: string | null,
     customValues?: any
   ) => {
+    const numericId = getNumericId(questionId);
+    const question = questions.find((item) => Number(item.backendId ?? getNumericId(item.id)) === numericId);
+    const existingCustomValues = allAnswers[String(numericId)]?.customValues;
+    if (
+      customValues === undefined
+      && existingCustomValues?.__goalOption
+      && question
+      && (question.assignment_role === "goal_time" || /goal.*time|time.*goal/i.test(`${question.slug ?? ""} ${question.question}`))
+    ) {
+      customValues = null;
+    }
     setAnswer(questionId, value, unit, customValues);
+  };
+
+  const selectRacePlanTime = (
+    questionId: string,
+    time: string,
+    option: "aggressive" | "system_predicted"
+  ) => {
+    const key = String(getNumericId(questionId));
+    const existingAnswer = allAnswers[key];
+    const sourceTime = existingAnswer?.customValues?.__goalSourceTime ?? existingAnswer?.value ?? time;
+    handleAnswer(questionId, time, null, {
+      __goalOption: option === "aggressive" ? "AGGRESSIVE" : "SYSTEM_PREDICTED",
+      __goalSourceTime: String(sourceTime),
+    });
   };
 
   // Handle custom change - MERGES customValues, never overwrites
@@ -1178,19 +1297,6 @@ export default function QuestionnaireScreen() {
       ])
     : new Set<string>();
 
-  const runningDaysCountQuestion = questions.find((question) =>
-    /how many days per week.*run/i.test(question.question)
-  );
-  const runningDaysCountAnswer = runningDaysCountQuestion
-    ? allAnswers[String(runningDaysCountQuestion.backendId ?? getNumericId(runningDaysCountQuestion.id))]?.value
-    : undefined;
-  const runningDaysCountOption = runningDaysCountQuestion?.options?.find((option) =>
-    String(option.value) === String(runningDaysCountAnswer)
-  );
-  const requiredRunningDaysCount = Number(
-    runningDaysCountOption?.numeric_value ?? runningDaysCountOption?.label ?? runningDaysCountAnswer
-  );
-
   const isRequiredQuestionComplete = (question: Question) => {
     if (question.type === "recent_long_run") {
       const answer = getAnswerForQuestion(question);
@@ -1243,13 +1349,6 @@ export default function QuestionnaireScreen() {
 
     if (question.type === "time") {
       return timeToSeconds(String(value)) !== null;
-    }
-
-    if (question.type === "multiple" && /which days of the week.*usually run/i.test(question.question)) {
-      return Number.isFinite(requiredRunningDaysCount)
-        && requiredRunningDaysCount > 0
-        && Array.isArray(value)
-        && value.length === requiredRunningDaysCount;
     }
 
     const selectedOption = question.options?.find(
@@ -1351,6 +1450,9 @@ export default function QuestionnaireScreen() {
     || hasClientValidationErrors
     || Boolean(insufficientTrainingMessage)
     || isRacePredictionLoading
+    || isLiveSelectionValidationPending
+    || !isLiveSelectionReady
+    || Object.values(liveSelectionErrors).some((messages) => messages.length > 0)
     || Boolean(racePredictionValidationMessage)
     || isSubmitting
     || isLoading;
@@ -1390,8 +1492,9 @@ export default function QuestionnaireScreen() {
     : undefined;
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <View style={[styles.progressHeader, { paddingTop: Math.max(22, insets.top + 8), backgroundColor: colors.background, borderBottomColor: colors.border }]}>
+    <View style={[styles.container, { backgroundColor: "transparent" }]}>
+      <AssessmentScreenBackground />
+      <View style={[styles.progressHeader, { paddingTop: Math.max(22, insets.top + 8), backgroundColor: "transparent", borderBottomColor: colors.border }]}>
         <View style={styles.assessmentTitleRow}>
           {isFirstAssessmentPage ? (
             <TouchableOpacity
@@ -1413,7 +1516,11 @@ export default function QuestionnaireScreen() {
           <Text style={[styles.progressLabel, { color: colors.textSecondary }]}>{stepInfo.label}</Text>
         </View>
         <View style={[styles.progressBar, { backgroundColor: colors.surfaceRaised }]}>
-          <AssessmentProgressFill progress={Math.min((stepInfo.current / 10) * 100, 100)} />
+          <AssessmentProgressFill
+            progress={stepInfo.total > 0
+              ? Math.min((stepInfo.current / stepInfo.total) * 100, 100)
+              : 0}
+          />
         </View>
       </View>
 
@@ -1542,7 +1649,6 @@ export default function QuestionnaireScreen() {
                         undefined,
                         true
                       ),
-                      ...(racePredictionValidationMessage ? [racePredictionValidationMessage] : []),
                     ]
                   : [],
               }}
@@ -1582,7 +1688,15 @@ export default function QuestionnaireScreen() {
                 }
                 // Set target time
                 if (nextValue.targetTime !== undefined && eventRegistrationGroup.targetTimeQuestion) {
-                  handleAnswer(eventRegistrationGroup.targetTimeQuestion.id, nextValue.targetTime);
+                  if (nextValue.goalOption) {
+                    selectRacePlanTime(
+                      eventRegistrationGroup.targetTimeQuestion.id,
+                      nextValue.targetTime,
+                      nextValue.goalOption === "AGGRESSIVE" ? "aggressive" : "system_predicted"
+                    );
+                  } else {
+                    handleAnswer(eventRegistrationGroup.targetTimeQuestion.id, nextValue.targetTime);
+                  }
                 }
               }}
             />
@@ -1611,6 +1725,8 @@ export default function QuestionnaireScreen() {
               const validationMessages = getQuestionValidationMessages(question);
               const localValidationMessages = getQuestionClientValidationMessages(question, answerData);
               const questionIdentifier = `${question.question} ${question.slug ?? ""}`;
+              const isRunningDaysQuestion = question.type === "multiple"
+                && /which days of the week.*usually run/i.test(question.question);
               const isPrimaryRunningGoal = question.isGoalQuestion === true
                 || /primary\s+running\s+goal|what\s+is\s+your\s+goal/i.test(questionIdentifier);
               const isTargetFinishTime = /target\s+finish\s+time|goal[_\s-]*target[_\s-]*time|target.*time.*goal/i.test(questionIdentifier);
@@ -1632,6 +1748,7 @@ export default function QuestionnaireScreen() {
                     racePrediction={racePrediction}
                     isRacePredictionLoading={isRacePredictionLoading}
                     racePredictionError={racePredictionError}
+                    backendValidationMessages={isRunningDaysQuestion ? validationMessages : []}
                     localValidationMessages={localValidationMessages}
                     onAnswer={(
                       questionKey: string,
@@ -1643,7 +1760,7 @@ export default function QuestionnaireScreen() {
                       handleCustomChange(questionKey, field, val)
                     }
                   />
-                  {validationMessages.map((message) => (
+                  {!isRunningDaysQuestion && validationMessages.map((message) => (
                     <Text key={message} style={styles.questionValidationText}>
                       {message}
                     </Text>
@@ -1662,6 +1779,14 @@ export default function QuestionnaireScreen() {
                       prediction={racePrediction}
                       isLoading={isRacePredictionLoading}
                       error={racePredictionError}
+                      selectedPlanOption={
+                        racePrediction?.plan_options?.aggressive?.target_time === String(value ?? "")
+                          ? "aggressive"
+                          : racePrediction?.plan_options?.system_predicted?.target_time === String(value ?? "")
+                            ? "system_predicted"
+                            : null
+                      }
+                      onSelectTime={(time, option) => selectRacePlanTime(question.id, time, option)}
                     />
                   )}
                 </View>
@@ -1670,7 +1795,7 @@ export default function QuestionnaireScreen() {
         </MotionEntrance>
       </ScrollView>
 
-      <View style={[styles.buttonContainer, { paddingBottom: 12, backgroundColor: colors.background }]}>
+      <View style={[styles.buttonContainer, { paddingBottom: 12, backgroundColor: "transparent" }]}>
         {!isFirstAssessmentPage && (
           <TouchableOpacity
             style={[styles.button, styles.prevButton]}
@@ -1767,6 +1892,25 @@ const styles = StyleSheet.create({
     marginTop: -16,
     marginBottom: 20,
     paddingHorizontal: 4,
+  },
+  validationTooltip: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#F2B8A5",
+    backgroundColor: "#FFF1EC",
+  },
+  validationTooltipText: {
+    flex: 1,
+    color: "#8F2D14",
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: "500",
   },
   retryButton: {
     paddingHorizontal: 24,
