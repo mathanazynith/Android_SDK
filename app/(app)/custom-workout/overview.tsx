@@ -321,6 +321,7 @@ function StepCard({
         title={step.title || "Run"}
         color={color}
         onPress={openStep}
+        onDelete={onDelete}
       />
     );
   }
@@ -377,67 +378,105 @@ function StepCard({
   }
 
   const category = getStepCategory(step);
+  const badgeLabel =
+    category === "warmup"
+      ? "Warm Up"
+      : category === "cooldown"
+        ? "Cool Down"
+        : "Effort";
+  const isDistancePrimary = step.inputType === "DISTANCE" || hasDistance(step);
+  const primaryValue = isDistancePrimary
+    ? dist || displayStepTime || "--"
+    : displayStepTime && displayStepTime !== "--:--"
+      ? displayStepTime
+      : dist || "--";
+  const secondaryEst = isDistancePrimary
+    ? stepSec > 0
+      ? `~${formatCompactDurationLabel(stepSec)}`
+      : displayStepTime && displayStepTime !== "--:--"
+        ? `~${displayStepTime}`
+        : null
+    : dist
+      ? `~${dist}`
+      : null;
+  const cleanPace = paceStr ? paceStr.replace(/^Pace\s*[·•]\s*/i, "") : null;
 
   return (
-    <TouchableOpacity
-      activeOpacity={isReordering || !editable ? 1 : 0.88}
-      onPress={isReordering || !editable ? undefined : openStep}
-      onLongPress={editable ? onLongPress : undefined}
-      style={[
-        styles.stepCard,
-        editable && selected && styles.selectedCard,
-        isReordering && styles.stepCardReordering,
-      ]}
-    >
-      {/* Vertical Rounded Color Bar */}
-      <View style={[styles.colorBar, { backgroundColor: color }]} />
+    <View style={styles.timelineStepRow}>
+      {/* Left Timeline Rail with Original Mannequin Logo */}
+      <View style={styles.timelineRail}>
+        <View
+          style={[
+            styles.timelineIconCircle,
+            {
+              backgroundColor: `${color}1A`,
+              borderColor: `${color}55`,
+            },
+          ]}
+        >
+          <StepSilhouette type={category} size={18} color={color} />
+        </View>
+        <View style={styles.timelineConnector} />
+      </View>
 
-      <View style={styles.stepContent}>
-        {/* Left Side: Silhouette Badge + Title & Distance + Pace */}
-        <View style={styles.stepHeaderRow}>
-          <View
-            style={[
-              styles.cardSilhouetteBadge,
-              { backgroundColor: `${color}18` },
-            ]}
-          >
-            <StepSilhouette type={category} size={18} color={color} />
-          </View>
-          <View style={styles.stepLeftColumn}>
-            <Text style={styles.stepTitle} numberOfLines={1}>
-              {step.title}
-            </Text>
-
-            {dist ? (
-              <Text style={styles.stepDistance}>{dist}</Text>
-            ) : (
-              <Text style={styles.stepDistanceMuted}>-- {profileUnit}</Text>
-            )}
-
-            {paceStr ? (
-              <Text style={styles.stepPace} numberOfLines={1}>
-                {paceStr}
+      {/* Right Step Card */}
+      <TouchableOpacity
+        activeOpacity={isReordering || !editable ? 1 : 0.88}
+        onPress={isReordering || !editable ? undefined : openStep}
+        onLongPress={editable ? onLongPress : undefined}
+        style={[
+          styles.timelineStepCard,
+          editable && selected && styles.selectedCard,
+          isReordering && styles.stepCardReordering,
+        ]}
+      >
+        {/* Row 1: Category Pill + Primary Value on Left, Est Chip on Right */}
+        <View style={styles.repeatInnerTopRow}>
+          <View style={styles.repeatInnerLeftCluster}>
+            <View
+              style={[
+                styles.timelineTypePill,
+                {
+                  backgroundColor: `${color}1E`,
+                  borderColor: `${color}55`,
+                },
+              ]}
+            >
+              <Text style={[styles.timelineTypePillText, { color }]}>
+                {badgeLabel}
               </Text>
-            ) : null}
+            </View>
+            <Text style={styles.repeatInnerPrimaryText} numberOfLines={1}>
+              {primaryValue}
+            </Text>
+          </View>
 
+          {secondaryEst ? (
+            <View style={styles.timelineEstChip}>
+              <Text style={styles.timelineEstChipText}>{secondaryEst}</Text>
+            </View>
+          ) : null}
+        </View>
+
+        {/* Row 2: Title • Pace on Left, Sliders / Actions on Right */}
+        <View style={styles.repeatInnerBottomRow}>
+          <View style={styles.timelineMetaWrap}>
+            <Text style={styles.repeatInnerMetaLine} numberOfLines={1}>
+              <Text style={styles.repeatInnerMetaTitle}>{step.title}</Text>
+              {cleanPace ? (
+                <Text style={styles.repeatInnerMetaAccent}>
+                  {"  •  "}{cleanPace}
+                </Text>
+              ) : null}
+            </Text>
             {step.notes ? (
               <Text style={styles.stepNotes} numberOfLines={1}>
                 📝 {step.notes}
               </Text>
             ) : null}
           </View>
-        </View>
 
-        {/* Right Side: Est Time + Direct Delete / Three Dots */}
-        <View style={styles.stepRightColumn}>
-          <View style={styles.timeWithDotsRow}>
-            <View style={styles.estTimeBox}>
-              <Text style={styles.estTimeLabel}>Est Time</Text>
-              <Text style={styles.estTimeValue}>
-                {displayStepTime || "--:--"}
-              </Text>
-            </View>
-
+          <View style={styles.timelineActionRow}>
             {isReordering ? (
               <View style={styles.reorderActionsContainer}>
                 {canMoveUp && onMoveUp ? (
@@ -501,27 +540,15 @@ function StepCard({
                     hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                     accessibilityLabel="Delete step"
                   >
-                    <Feather name="trash-2" size={17} color="#FF453A" />
-                  </TouchableOpacity>
-                ) : editable && onMoreOptions ? (
-                  <TouchableOpacity
-                    onPress={(e) => {
-                      e.stopPropagation();
-                      onMoreOptions();
-                    }}
-                    style={styles.cardThreeDotsBtn}
-                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                    accessibilityLabel="More options"
-                  >
-                    <Feather name="more-horizontal" size={20} color={colors.iconSecondary} />
+                    <Feather name="x" size={15} color="#FF453A" />
                   </TouchableOpacity>
                 ) : null}
               </>
             )}
           </View>
         </View>
-      </View>
-    </TouchableOpacity>
+      </TouchableOpacity>
+    </View>
   );
 }
 
@@ -529,46 +556,87 @@ function EmptyStepCard({
   title,
   color,
   onPress,
+  onDelete,
 }: {
   title: string;
   color: string;
   onPress: () => void;
+  onDelete?: () => void;
 }) {
-  const { colors } = useTheme();
-  const styles = useMemo(() => createStyles(colors), [colors]);
+  const { colors, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const category: "warmup" | "run" | "cooldown" =
     title.toLowerCase().includes("warm")
       ? "warmup"
       : title.toLowerCase().includes("cool")
         ? "cooldown"
         : "run";
+  const badgeLabel =
+    category === "warmup"
+      ? "Warm Up"
+      : category === "cooldown"
+        ? "Cool Down"
+        : "Effort";
 
   return (
-    <TouchableOpacity
-      activeOpacity={0.88}
-      onPress={onPress}
-      style={styles.emptyCard}
-    >
-      <View style={[styles.colorBar, { backgroundColor: color }]} />
-      <View style={styles.stepContent}>
-        <View style={styles.stepHeaderRow}>
-          <View style={[styles.cardSilhouetteBadge, { backgroundColor: `${color}18` }]}>
-            <StepSilhouette type={category} size={18} color={color} />
-          </View>
-          <View style={styles.stepLeftColumn}>
-            <Text style={styles.stepTitle}>{title}</Text>
-            <Text style={styles.emptySubtext}>Tap to configure {title.toLowerCase()}</Text>
-          </View>
+    <View style={styles.timelineStepRow}>
+      <View style={styles.timelineRail}>
+        <View
+          style={[
+            styles.timelineIconCircle,
+            {
+              backgroundColor: `${color}1A`,
+              borderColor: `${color}55`,
+            },
+          ]}
+        >
+          <StepSilhouette type={category} size={18} color={color} />
         </View>
-        <View style={styles.stepRightColumn}>
-          <Feather
-            name="plus-circle"
-            size={20}
-            color={colors.primary}
-          />
-        </View>
+        <View style={styles.timelineConnector} />
       </View>
-    </TouchableOpacity>
+
+      <TouchableOpacity
+        activeOpacity={0.88}
+        onPress={onPress}
+        style={styles.timelineStepCard}
+      >
+        <View style={styles.repeatInnerTopRow}>
+          <View style={styles.repeatInnerLeftCluster}>
+            <View
+              style={[
+                styles.timelineTypePill,
+                {
+                  backgroundColor: `${color}1E`,
+                  borderColor: `${color}55`,
+                },
+              ]}
+            >
+              <Text style={[styles.timelineTypePillText, { color }]}>
+                {badgeLabel}
+              </Text>
+            </View>
+          </View>
+          {onDelete ? (
+            <TouchableOpacity
+              onPress={(e) => {
+                e.stopPropagation();
+                onDelete();
+              }}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityLabel={`Remove ${title}`}
+            >
+              <Feather name="x" size={15} color="#FF453A" />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        <View style={styles.repeatInnerBottomRow}>
+          <Text style={styles.emptySubtext}>
+            Tap to configure {title.toLowerCase()}
+          </Text>
+        </View>
+      </TouchableOpacity>
+    </View>
   );
 }
 
@@ -1839,87 +1907,93 @@ export default function CustomWorkoutOverview() {
         </View>
 
         {/* Workout Breakdown Donut Chart */}
-        {donutSegments.length > 0 ? (
-          <View style={styles.donutCard}>
-            <View style={styles.donutHeaderRow}>
-              <View style={styles.donutHeaderLeft}>
-                <Feather name="pie-chart" size={14} color="#10B981" />
-                <Text style={styles.donutHeaderTitle}>WORKOUT BREAKDOWN</Text>
+        <View style={styles.donutCard}>
+          <View style={styles.donutHeaderRow}>
+            <View style={styles.donutHeaderLeft}>
+              <Feather name="pie-chart" size={14} color="#10B981" />
+              <Text style={styles.donutHeaderTitle}>WORKOUT BREAKDOWN</Text>
+            </View>
+            <Text style={styles.donutHeaderSub}>
+              {donutSegments.length} {donutSegments.length === 1 ? "zone" : "zones"}
+            </Text>
+          </View>
+
+          <View style={styles.donutBodyRow}>
+            <View style={styles.donutChartWrap}>
+              {(() => {
+                const size = 114;
+                const strokeWidth = 14;
+                const radius = (size - strokeWidth) / 2;
+                const circumference = 2 * Math.PI * radius;
+                let cumulativeFraction = 0;
+
+                return (
+                  <Svg width={size} height={size}>
+                    <G rotation="-90" origin={`${size / 2}, ${size / 2}`}>
+                      <Circle
+                        cx={size / 2}
+                        cy={size / 2}
+                        r={radius}
+                        stroke={colors.divider}
+                        strokeWidth={strokeWidth}
+                        fill="transparent"
+                      />
+                      {donutSlices.map((slice) => {
+                        const segLen = Math.max(0, slice.fraction * circumference);
+                        const gap = donutSlices.length > 1 ? Math.min(2.5, segLen * 0.25) : 0;
+                        const drawLen = Math.max(0.5, segLen - gap);
+                        const dashOffset = -cumulativeFraction * circumference;
+                        cumulativeFraction += slice.fraction;
+                        return (
+                          <Circle
+                            key={slice.key}
+                            cx={size / 2}
+                            cy={size / 2}
+                            r={radius}
+                            stroke={slice.color}
+                            strokeWidth={strokeWidth}
+                            strokeDasharray={`${drawLen} ${circumference}`}
+                            strokeDashoffset={dashOffset}
+                            strokeLinecap="butt"
+                            fill="transparent"
+                          />
+                        );
+                      })}
+                    </G>
+                  </Svg>
+                );
+              })()}
+              <View style={styles.donutCenterOverlay} pointerEvents="none">
+                <Text style={styles.donutCenterValue}>{displayTime(totalSeconds)}</Text>
+                <Text style={styles.donutCenterLabel}>TOTAL</Text>
               </View>
-              <Text style={styles.donutHeaderSub}>
-                {donutSegments.length} {donutSegments.length === 1 ? "zone" : "zones"}
-              </Text>
             </View>
 
-            <View style={styles.donutBodyRow}>
-              <View style={styles.donutChartWrap}>
-                {(() => {
-                  const size = 114;
-                  const strokeWidth = 14;
-                  const radius = (size - strokeWidth) / 2;
-                  const circumference = 2 * Math.PI * radius;
-                  let cumulativeFraction = 0;
-
-                  return (
-                    <Svg width={size} height={size}>
-                      <G rotation="-90" origin={`${size / 2}, ${size / 2}`}>
-                        <Circle
-                          cx={size / 2}
-                          cy={size / 2}
-                          r={radius}
-                          stroke={colors.divider}
-                          strokeWidth={strokeWidth}
-                          fill="transparent"
-                        />
-                        {donutSlices.map((slice) => {
-                          const segLen = Math.max(0, slice.fraction * circumference);
-                          const gap = donutSlices.length > 1 ? Math.min(2.5, segLen * 0.25) : 0;
-                          const drawLen = Math.max(0.5, segLen - gap);
-                          const dashOffset = -cumulativeFraction * circumference;
-                          cumulativeFraction += slice.fraction;
-                          return (
-                            <Circle
-                              key={slice.key}
-                              cx={size / 2}
-                              cy={size / 2}
-                              r={radius}
-                              stroke={slice.color}
-                              strokeWidth={strokeWidth}
-                              strokeDasharray={`${drawLen} ${circumference}`}
-                              strokeDashoffset={dashOffset}
-                              strokeLinecap="butt"
-                              fill="transparent"
-                            />
-                          );
-                        })}
-                      </G>
-                    </Svg>
-                  );
-                })()}
-                <View style={styles.donutCenterOverlay} pointerEvents="none">
-                  <Text style={styles.donutCenterValue}>{displayTime(totalSeconds)}</Text>
-                  <Text style={styles.donutCenterLabel}>TOTAL</Text>
-                </View>
-              </View>
-
-              <View style={styles.donutLegendCol}>
-                {donutSegments.map((seg) => (
-                  <View key={seg.key} style={styles.donutLegendRow}>
-                    <View style={styles.donutLegendLeft}>
-                      <View style={[styles.donutLegendDot, { backgroundColor: seg.color }]} />
-                      <Text style={styles.donutLegendLabel} numberOfLines={1}>
-                        {seg.label}
-                      </Text>
-                    </View>
-                    <Text style={styles.donutLegendMeta}>
-                      {seg.actualSec > 0 ? displayTime(seg.actualSec) : "--"} · {seg.percent}%
+            <View style={styles.donutLegendCol}>
+              {(donutSegments.length > 0
+                ? donutSegments
+                : [
+                    { key: "warmup", label: "Warm Up", color: "#FF453A", actualSec: 0, percent: 0 },
+                    { key: "efforts", label: "Efforts", color: "#10B981", actualSec: 0, percent: 0 },
+                    { key: "recovery", label: "Recovery", color: "#64748B", actualSec: 0, percent: 0 },
+                    { key: "cooldown", label: "Cool Down", color: "#0A84FF", actualSec: 0, percent: 0 },
+                  ]
+              ).map((seg) => (
+                <View key={seg.key} style={styles.donutLegendRow}>
+                  <View style={styles.donutLegendLeft}>
+                    <View style={[styles.donutLegendDot, { backgroundColor: seg.color }]} />
+                    <Text style={styles.donutLegendLabel} numberOfLines={1}>
+                      {seg.label}
                     </Text>
                   </View>
-                ))}
-              </View>
+                  <Text style={styles.donutLegendMeta}>
+                    {seg.actualSec > 0 ? displayTime(seg.actualSec) : "--"} · {seg.percent}%
+                  </Text>
+                </View>
+              ))}
             </View>
           </View>
-        ) : null}
+        </View>
 
         {/* Steps Section Header: Steps + Reorder */}
         <View style={styles.stepsSectionHeader}>
@@ -1962,33 +2036,6 @@ export default function CustomWorkoutOverview() {
             </Text>
           </View>
         ) : null}
-
-        {/* UPPER SUGGESTIONS ROW: All unadded step boxes ALWAYS remain in the upper section! */}
-        {isEditing && (!workout.warmUp || workout.runs.length === 0 || !workout.cooldown) && (
-          <View style={styles.suggestionsRow}>
-            {!workout.warmUp && (
-              <StepSuggestionBox
-                title="Warm Up"
-                color="#FF5722"
-                onPress={handleAddWarmup}
-              />
-            )}
-            {workout.runs.length === 0 && (
-              <StepSuggestionBox
-                title="Run"
-                color="#30D158"
-                onPress={handleAddRun}
-              />
-            )}
-            {!workout.cooldown && (
-              <StepSuggestionBox
-                title="Cool Down"
-                color="#0A84FF"
-                onPress={handleAddCooldown}
-              />
-            )}
-          </View>
-        )}
 
         {/* 1. Warm Up: Full StepCard if added */}
         {workout.warmUp ? (
@@ -2039,7 +2086,35 @@ export default function CustomWorkoutOverview() {
                     setScrollEnabled={setScrollEnabled}
                   >
                     {(dragHandleProps) => (
-                      <View style={[styles.groupBox, isReordering && styles.groupBoxReordering]}>
+                      <View style={styles.timelineStepRow}>
+                        <View style={styles.timelineRail}>
+                          <View
+                            style={[
+                              styles.timelineIconCircle,
+                              {
+                                backgroundColor: "rgba(16, 185, 129, 0.14)",
+                                borderColor: "rgba(16, 185, 129, 0.45)",
+                              },
+                            ]}
+                          >
+                            <Feather name="repeat" size={16} color="#10B981" />
+                          </View>
+                          <View
+                            style={[
+                              styles.timelineConnector,
+                              {
+                                backgroundColor: "rgba(16, 185, 129, 0.35)",
+                              },
+                            ]}
+                          />
+                        </View>
+                        <View
+                          style={[
+                            styles.groupBox,
+                            { flex: 1, marginBottom: 0 },
+                            isReordering && styles.groupBoxReordering,
+                          ]}
+                        >
                         {/* Group Header: REPEAT LOOP + (- 3x +) Stepper + Delete / Reorder */}
                         <View style={styles.groupHeaderRow}>
                           <View style={styles.repeatLoopHeaderLeft}>
@@ -2120,7 +2195,7 @@ export default function CustomWorkoutOverview() {
                               hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                               accessibilityLabel="Delete repeat loop"
                             >
-                              <Feather name="trash-2" size={15} color="#B91C1C" />
+                              <Feather name="x" size={15} color="#FF453A" />
                             </TouchableOpacity>
                           ) : null}
                         </View>
@@ -2286,6 +2361,7 @@ export default function CustomWorkoutOverview() {
                             />
                           </View>
                         ) : null}
+                        </View>
                       </View>
                     )}
                   </DraggableCardWrapper>
@@ -2360,30 +2436,7 @@ export default function CustomWorkoutOverview() {
           />
         ) : null}
 
-        {/* Actions Row */}
-        {isEditing ? (
-          <View style={styles.actions}>
-            <TouchableOpacity
-              style={styles.actionAdd}
-              onPress={() => {
-                router.push("/custom-workout/running-declaration");
-              }}
-              activeOpacity={0.85}
-            >
-              <Feather name="plus" size={18} color={colors.primaryText} />
-              <Text style={styles.actionAddText}>ADD EFFORTS</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.actionRepeat}
-              onPress={handleRepeatAction}
-              activeOpacity={0.85}
-            >
-              <Feather name="repeat" size={16} color={colors.icon} />
-              <Text style={styles.actionRepeatText}>{repeatButtonText}</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
+        {!isEditing ? (
           <View style={styles.viewModeActions}>
             {workout.id ? (
               assignedRoute ? (
@@ -2439,9 +2492,94 @@ export default function CustomWorkoutOverview() {
               <Text style={styles.startWorkoutButtonText}>START WORKOUT</Text>
             </TouchableOpacity>
           </View>
-        )}
+        ) : null}
         </MotionEntrance>
       </ScrollView>
+
+      {/* Bottom Pinned Circular Quick Actions Row */}
+      {isEditing ? (
+        <View style={styles.bottomActionsDock}>
+          <View style={styles.circleActionsRow}>
+            {!workout.warmUp ? (
+              <TouchableOpacity
+                style={styles.circleActionItem}
+                onPress={handleAddWarmup}
+                activeOpacity={0.8}
+                accessibilityLabel="Add warmup"
+              >
+                <View style={[styles.circleActionBtn, { backgroundColor: "#3D1614" }]}>
+                  <StepSilhouette type="warmup" size={24} color="#FF453A" />
+                </View>
+                <Text style={styles.circleActionLabel} numberOfLines={1}>
+                  Warmup
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {workout.runs.length === 0 ? (
+              <TouchableOpacity
+                style={styles.circleActionItem}
+                onPress={handleAddRun}
+                activeOpacity={0.8}
+                accessibilityLabel="Add efforts"
+              >
+                <View style={[styles.circleActionBtn, { backgroundColor: "#0F331E" }]}>
+                  <StepSilhouette type="run" size={24} color="#30D158" />
+                </View>
+                <Text style={styles.circleActionLabel} numberOfLines={1}>
+                  Effort
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {!workout.cooldown ? (
+              <TouchableOpacity
+                style={styles.circleActionItem}
+                onPress={handleAddCooldown}
+                activeOpacity={0.8}
+                accessibilityLabel="Add cooldown"
+              >
+                <View style={[styles.circleActionBtn, { backgroundColor: "#0A2742" }]}>
+                  <StepSilhouette type="cooldown" size={24} color="#0A84FF" />
+                </View>
+                <Text style={styles.circleActionLabel} numberOfLines={1}>
+                  Cooldown
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <TouchableOpacity
+              style={styles.circleActionItem}
+              onPress={() => {
+                router.push("/custom-workout/running-declaration");
+              }}
+              activeOpacity={0.8}
+              accessibilityLabel="Add steps"
+            >
+              <View style={[styles.circleActionBtn, { backgroundColor: "#0F331E" }]}>
+                <Feather name="plus-circle" size={26} color="#30D158" />
+              </View>
+              <Text style={styles.circleActionLabel} numberOfLines={1}>
+                Add steps
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.circleActionItem}
+              onPress={handleRepeatAction}
+              activeOpacity={0.8}
+              accessibilityLabel="Repeat loop"
+            >
+              <View style={[styles.circleActionBtn, { backgroundColor: "#3A3A3C" }]}>
+                <Feather name="repeat" size={22} color="#FFFFFF" />
+              </View>
+              <Text style={styles.circleActionLabel} numberOfLines={1}>
+                repeat loop
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
 
       {/* Title & Notes Edit Modal */}
       <Modal
@@ -3708,6 +3846,108 @@ const createStyles = (colors: ThemeColors, isDark: boolean = false) => StyleShee
     color: colors.textSecondary,
     fontSize: 14,
     fontWeight: "600",
+  },
+  timelineStepRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: 12,
+    marginBottom: 12,
+  },
+  timelineRail: {
+    width: 36,
+    alignItems: "center",
+    paddingTop: 6,
+  },
+  timelineIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  timelineConnector: {
+    width: 2,
+    flex: 1,
+    minHeight: 16,
+    marginTop: 6,
+    borderRadius: 1,
+    backgroundColor: isDark ? "rgba(255, 255, 255, 0.12)" : colors.border,
+  },
+  timelineStepCard: {
+    flex: 1,
+    backgroundColor: isDark ? "rgba(255, 255, 255, 0.025)" : colors.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  timelineTypePill: {
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  timelineTypePillText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  timelineEstChip: {
+    backgroundColor: isDark ? "rgba(255, 255, 255, 0.05)" : colors.surfaceRaised,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : colors.border,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    marginLeft: 8,
+  },
+  timelineEstChipText: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  timelineMetaWrap: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
+  },
+  timelineActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  bottomActionsDock: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    backgroundColor: colors.background,
+    paddingTop: 12,
+    paddingBottom: 14,
+    paddingHorizontal: 8,
+  },
+  circleActionsRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-evenly",
+    paddingHorizontal: 4,
+  },
+  circleActionItem: {
+    alignItems: "center",
+    minWidth: 58,
+  },
+  circleActionBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  circleActionLabel: {
+    color: colors.textPrimary,
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 6,
+    textAlign: "center",
   },
   reorderActionsContainer: {
     flexDirection: "row",
