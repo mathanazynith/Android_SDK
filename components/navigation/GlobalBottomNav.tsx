@@ -4,7 +4,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject
 import { Platform, Pressable, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
-  useDerivedValue,
   useReducedMotion,
   useSharedValue,
   withSpring,
@@ -185,11 +184,20 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
   const indicatorTargetX = activeIndex >= 0 && rowWidth > 0
     ? tabRowHorizontalPadding + activeIndex * tabWidth + (tabWidth - activeIndicatorSize) / 2
     : 0;
-  const glowTranslateX = useDerivedValue(() => (
-    reduceMotion
-      ? indicatorTargetX
-      : withSpring(indicatorTargetX, { damping: 20, stiffness: 160, mass: 1 })
-  ), [indicatorTargetX, reduceMotion]);
+  const indicatorTranslateX = useSharedValue(indicatorTargetX);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      indicatorTranslateX.value = indicatorTargetX;
+      return;
+    }
+
+    indicatorTranslateX.value = withSpring(indicatorTargetX, {
+      damping: 20,
+      stiffness: 160,
+      mass: 1,
+    });
+  }, [indicatorTargetX, indicatorTranslateX, reduceMotion]);
 
   useEffect(() => {
     if (!isWorkoutPlanLoaded && !isWorkoutPlanLoading) void fetchWorkoutPlan();
@@ -199,8 +207,8 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
     tabNavigationPending.current = false;
   }, [pathname]);
 
-  const glowStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: glowTranslateX.value }],
+  const indicatorStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: indicatorTranslateX.value }],
   }));
 
   const handleTabPress = useCallback((tab: Tab, origin?: DashboardLaunchOrigin) => {
@@ -280,7 +288,7 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
               height: activeIndicatorSize,
               borderRadius: activeIndicatorSize / 2,
             },
-            glowStyle,
+            indicatorStyle,
           ]}
         />
       ) : null}

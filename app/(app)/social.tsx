@@ -154,12 +154,14 @@ export default function SocialScreen() {
     returnToPrivacy,
     notificationPostId,
     notificationCommentId,
+    notificationParentCommentId,
     notificationTarget,
   } = useLocalSearchParams<{
     findRunners?: string;
     returnToPrivacy?: string;
     notificationPostId?: string;
     notificationCommentId?: string;
+    notificationParentCommentId?: string;
     notificationTarget?: string;
   }>();
   const [posts, setPosts] = useState<SocialPost[]>([]);
@@ -190,7 +192,13 @@ export default function SocialScreen() {
   const notificationOpenRequestRef = useRef<string | null>(null);
   const notificationPostRef = useRef<SocialPost | null>(null);
   const feedListRef = useRef<FlatList<SocialPost>>(null);
+  const commentsListRef = useRef<FlatList<SocialComment>>(null);
+  const commentsListViewportRef = useRef<View>(null);
+  const focusedCommentRowRef = useRef<View>(null);
+  const commentsScrollOffsetRef = useRef(0);
   const [comments, setComments] = useState<SocialComment[]>([]);
+  const [notificationFocusedCommentId, setNotificationFocusedCommentId] = useState<number | null>(null);
+  const [notificationFocusedRootCommentId, setNotificationFocusedRootCommentId] = useState<number | null>(null);
   const [reportedCommentIds, setReportedCommentIds] = useState<Set<number>>(() => new Set());
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentsNextCursor, setCommentsNextCursor] = useState<string | null>(null);
@@ -920,10 +928,16 @@ export default function SocialScreen() {
     }
   }, [likingPostIds]);
 
-  const openComments = useCallback(async (post: SocialPost) => {
+  const openComments = useCallback(async (
+    post: SocialPost,
+    focusTarget?: { commentId: number; parentCommentId?: number },
+  ) => {
     const requestId = ++commentLoadRequestId.current;
     setCommentPost(post);
     setComments([]);
+    commentsScrollOffsetRef.current = 0;
+    setNotificationFocusedCommentId(focusTarget?.commentId ?? null);
+    setNotificationFocusedRootCommentId(null);
     setCommentText("");
     setReplyTarget(null);
     setEditingComment(null);
@@ -937,19 +951,112 @@ export default function SocialScreen() {
     setReplyErrors({});
     setCommentsLoading(true);
     try {
-      const response = await socialAPI.getComments(post.id);
-      if (commentLoadRequestId.current !== requestId) return;
-      const page = response.data.data;
-      setComments(page.results.filter((comment) => !blockedIds.has(comment.author.id)));
-      setCommentsNextCursor(page.next_cursor ?? null);
+      const targetRootCommentId = focusTarget?.parentCommentId ?? focusTarget?.commentId ?? null;
+      let commentCursor: string | null = null;
+      let loadedComments: SocialComment[] = [];
+      let targetRootFound = targetRootCommentId === null;
+
+      do {
+        const response = await socialAPI.getComments(post.id, commentCursor);
+        if (commentLoadRequestId.current !== requestId) return;
+        const page = response.data.data;
+        const knownCommentIds = new Set(loadedComments.map((comment) => comment.id));
+        loadedComments = [
+          ...loadedComments,
+          ...page.results.filter((comment) => (
+            !knownCommentIds.has(comment.id) && !blockedIds.has(comment.author.id)
+          )),
+        ];
+        setComments(loadedComments);
+        commentCursor = page.next_cursor ?? null;
+        targetRootFound = targetRootCommentId === null
+          || loadedComments.some((comment) => comment.id === targetRootCommentId);
+      } while (!targetRootFound && commentCursor !== null);
+
+      setCommentsNextCursor(commentCursor);
+
+      if (targetRootFound && targetRootCommentId !== null) {
+        setNotificationFocusedRootCommentId(targetRootCommentId);
+      } else if (focusTarget) {
+        Alert.alert(
+          "Comment unavailable",
+          "This comment could not be located. It may have been removed or the notification is missing its parent comment ID.",
+        );
+      }
+
+      if (
+        targetRootFound
+        && focusTarget?.parentCommentId != null
+        && targetRootCommentId !== null
+      ) {
+        let replyCursor: string | null = null;
+        let loadedReplies: SocialComment[] = [];
+        let targetReplyFound = false;
+
+        do {
+          const response = await socialAPI.getCommentReplies(targetRootCommentId, replyCursor);
+          if (commentLoadRequestId.current !== requestId) return;
+          const page = response.data.data;
+          const knownReplyIds = new Set(loadedReplies.map((reply) => reply.id));
+          loadedReplies = [
+            ...loadedReplies,
+            ...page.results.filter((reply) => !knownReplyIds.has(reply.id)),
+          ];
+          replyCursor = page.next_cursor ?? null;
+          targetReplyFound = loadedReplies.some((reply) => reply.id === focusTarget.commentId);
+        } while (!targetReplyFound && replyCursor !== null);
+
+        setCommentReplies((current) => ({ ...current, [targetRootCommentId]: loadedReplies }));
+        setReplyNextCursors((current) => ({ ...current, [targetRootCommentId]: replyCursor }));
+        setExpandedCommentIds(new Set([targetRootCommentId]));
+        if (!targetReplyFound) {
+          setNotificationFocusedCommentId(null);
+          Alert.alert("Comment unavailable", "This reply could not be found in the comment thread.");
+        }
+      }
     } catch (error) {
       if (commentLoadRequestId.current === requestId) {
-        Alert.alert("Unable to load comments", getBackendErrorMessage(error));
+        Alert.alert(
+          focusTarget ? "Unable to open this comment" : "Unable to load comments",
+          getBackendErrorMessage(error),
+        );
       }
     } finally {
       if (commentLoadRequestId.current === requestId) setCommentsLoading(false);
     }
   }, [blockedIds]);
+
+  const scrollToFocusedComment = useCallback(() => {
+    const focusedComment = focusedCommentRowRef.current;
+    const viewport = commentsListViewportRef.current;
+    if (!focusedComment || !viewport) return;
+
+    focusedComment.measureInWindow((_, commentY) => {
+      viewport.measureInWindow((_, listY, _listWidth, listHeight) => {
+        const targetOffset = commentsScrollOffsetRef.current + commentY - listY - Math.min(80, listHeight * 0.2);
+        commentsListRef.current?.scrollToOffset({
+          offset: Math.max(0, targetOffset),
+          animated: false,
+        });
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (commentsLoading || notificationFocusedRootCommentId === null) return;
+    const index = comments.findIndex((comment) => comment.id === notificationFocusedRootCommentId);
+    if (index < 0) return;
+
+    const frame = requestAnimationFrame(() => {
+      commentsListRef.current?.scrollToIndex({
+        index,
+        animated: false,
+        viewPosition: 0.3,
+      });
+      requestAnimationFrame(scrollToFocusedComment);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [comments, commentsLoading, notificationFocusedRootCommentId, scrollToFocusedComment]);
 
   const loadMoreComments = useCallback(async () => {
     if (!commentPost || !commentsNextCursor || commentsLoadingMore) return;
@@ -1033,9 +1140,18 @@ export default function SocialScreen() {
     const postId = Number(notificationPostId);
     if (!Number.isSafeInteger(postId) || postId <= 0) return;
 
-    const requestKey = `${postId}:${notificationTarget ?? 'post'}:${notificationCommentId ?? ''}`;
+    const requestKey = `${postId}:${notificationTarget ?? 'post'}:${notificationCommentId ?? ''}:${notificationParentCommentId ?? ''}`;
     if (notificationOpenRequestRef.current === requestKey) return;
     notificationOpenRequestRef.current = requestKey;
+
+    const commentId = Number(notificationCommentId);
+    const parentCommentId = Number(notificationParentCommentId);
+    const focusTarget = Number.isSafeInteger(commentId) && commentId > 0
+      ? {
+          commentId,
+          ...(Number.isSafeInteger(parentCommentId) && parentCommentId > 0 ? { parentCommentId } : {}),
+        }
+      : undefined;
 
     let active = true;
     void socialAPI.getPost(postId).then((response) => {
@@ -1049,7 +1165,7 @@ export default function SocialScreen() {
       setMyPostsVisible(false);
       requestAnimationFrame(() => feedListRef.current?.scrollToOffset({ offset: 0, animated: false }));
       if (notificationTarget === 'comments') {
-        void openComments(post);
+        void openComments(post, focusTarget);
       } else {
         setCommentPost(null);
       }
@@ -1062,6 +1178,7 @@ export default function SocialScreen() {
         router.setParams({
           notificationPostId: undefined,
           notificationCommentId: undefined,
+          notificationParentCommentId: undefined,
           notificationTarget: undefined,
         });
       }
@@ -1073,7 +1190,7 @@ export default function SocialScreen() {
         notificationOpenRequestRef.current = null;
       }
     };
-  }, [notificationCommentId, notificationPostId, notificationTarget, openComments]);
+  }, [notificationCommentId, notificationParentCommentId, notificationPostId, notificationTarget, openComments]);
 
   const handleCommentChange = useCallback((value: string) => {
     setCommentText(value);
@@ -1328,7 +1445,20 @@ export default function SocialScreen() {
   }, []);
 
   const renderCommentRow = useCallback((item: SocialComment, root?: SocialComment) => (
-    <View style={[styles.commentRow, root && styles.replyCommentRow]}>
+    <View
+      ref={item.id === notificationFocusedCommentId ? focusedCommentRowRef : undefined}
+      onLayout={item.id === notificationFocusedCommentId ? scrollToFocusedComment : undefined}
+      style={[
+        styles.commentRow,
+        root && styles.replyCommentRow,
+        item.id === notificationFocusedCommentId && {
+          borderColor: colors.primary,
+          borderRadius: 14,
+          borderWidth: 2,
+          padding: 6,
+        },
+      ]}
+    >
       <Avatar name={item.author.full_name || item.author.username} imageUrl={item.author.avatar_url || undefined} size={34} />
       <View style={[styles.commentBubble, { backgroundColor: colors.surface }]}>
         <View style={styles.commentHeader}>
@@ -1379,7 +1509,7 @@ export default function SocialScreen() {
       </View>
       <CommentLikeButton comment={item} colors={colors} onChanged={handleCommentLikeChanged} />
     </View>
-  ), [colors, commentPost?.comments_enabled, handleCommentLikeChanged, mentionProfiles, openCommentActions, reportedCommentIds, reportComment, startCommentReply, startEditingComment, user?.id]);
+  ), [colors, commentPost?.comments_enabled, focusedCommentRowRef, handleCommentLikeChanged, mentionProfiles, notificationFocusedCommentId, openCommentActions, reportedCommentIds, reportComment, scrollToFocusedComment, startCommentReply, startEditingComment, user?.id]);
 
   const renderRunner = useCallback(({ item }: { item: ConnectionUser }) => {
     const isFollowing = item.relationship === "FOLLOWING";
@@ -1737,85 +1867,98 @@ export default function SocialScreen() {
             <Text style={[styles.modalTitle, { color: colors.text }]}>Comments</Text>
             <View style={styles.modalBack} />
           </View>
-          {commentsLoading ? <ActivityIndicator style={styles.searchLoader} color={colors.primary} /> : null}
-          <FlatList
-            style={styles.commentsList}
-            data={comments}
-            keyExtractor={(item) => String(item.id)}
-            contentContainerStyle={styles.commentList}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
-            renderItem={({ item }) => {
-              const expanded = expandedCommentIds.has(item.id);
-              const replies = commentReplies[item.id] ?? [];
-              const replyCount = item.reply_count;
-              return (
-                <View style={styles.commentThread}>
-                  {renderCommentRow(item)}
-                  {replyCount > 0 || expanded ? (
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded }}
-                      onPress={() => {
-                        if (expanded) {
-                          setExpandedCommentIds((current) => {
-                            const next = new Set(current);
-                            next.delete(item.id);
-                            return next;
-                          });
-                        } else {
-                          setExpandedCommentIds((current) => new Set(current).add(item.id));
-                          if (commentReplies[item.id] === undefined) void loadCommentReplies(item.id);
-                        }
-                      }}
-                      style={styles.replyToggle}
-                    >
-                      <Text style={[styles.commentActionText, { color: colors.primary }]}>
-                        {expanded ? "Hide replies" : `View ${replyCount} ${replyCount === 1 ? "reply" : "replies"}`}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
-                  {expanded ? (
-                    <View>
-                      {replies.map((reply) => (
-                        <View key={reply.id}>{renderCommentRow(reply, item)}</View>
-                      ))}
-                      {loadingReplyIds.has(item.id) ? (
-                        <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
-                      ) : null}
-                      {replyErrors[item.id] ? (
-                        <TouchableOpacity onPress={() => void loadCommentReplies(item.id, replyErrorCursors[item.id])} style={styles.replyToggle}>
-                          <Text style={[styles.commentActionText, { color: "#E5484D" }]}>
-                            {replyErrors[item.id]} Tap to retry.
-                          </Text>
-                        </TouchableOpacity>
-                      ) : null}
-                      {replyNextCursors[item.id] ? (
-                        <TouchableOpacity
-                          disabled={loadingReplyIds.has(item.id)}
-                          onPress={() => void loadCommentReplies(item.id, replyNextCursors[item.id])}
-                          style={styles.replyToggle}
-                        >
-                          <Text style={[styles.commentActionText, { color: colors.primary }]}>View more replies</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-                  ) : null}
-                </View>
-              );
-            }}
-            ListEmptyComponent={!commentsLoading ? (
-              <Text style={[styles.emptyCopy, { color: colors.textSecondary }]}>No comments yet. Start the conversation.</Text>
-            ) : null}
-            ListFooterComponent={commentsLoadingMore ? (
-              <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
-            ) : commentsNextCursor ? (
-              <TouchableOpacity onPress={() => void loadMoreComments()} style={styles.replyToggle}>
-                <Text style={[styles.commentActionText, { color: colors.primary }]}>Load more comments</Text>
-              </TouchableOpacity>
-            ) : null}
-          />
+          <View ref={commentsListViewportRef} style={{ flex: 1 }}>
+            {commentsLoading ? <ActivityIndicator style={styles.searchLoader} color={colors.primary} /> : null}
+            <FlatList
+              ref={commentsListRef}
+              style={styles.commentsList}
+              data={comments}
+              keyExtractor={(item) => String(item.id)}
+              onScrollToIndexFailed={({ index, averageItemLength }) => {
+                commentsListRef.current?.scrollToOffset({
+                  offset: averageItemLength * index,
+                  animated: false,
+                });
+              }}
+              onScroll={(event) => {
+                commentsScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+              }}
+              scrollEventThrottle={16}
+              contentContainerStyle={styles.commentList}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+              renderItem={({ item }) => {
+                const expanded = expandedCommentIds.has(item.id);
+                const replies = commentReplies[item.id] ?? [];
+                const replyCount = item.reply_count;
+                return (
+                  <View style={styles.commentThread}>
+                    {renderCommentRow(item)}
+                    {replyCount > 0 || expanded ? (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded }}
+                        onPress={() => {
+                          if (expanded) {
+                            setExpandedCommentIds((current) => {
+                              const next = new Set(current);
+                              next.delete(item.id);
+                              return next;
+                            });
+                          } else {
+                            setExpandedCommentIds((current) => new Set(current).add(item.id));
+                            if (commentReplies[item.id] === undefined) void loadCommentReplies(item.id);
+                          }
+                        }}
+                        style={styles.replyToggle}
+                      >
+                        <Text style={[styles.commentActionText, { color: colors.primary }]}>
+                          {expanded ? "Hide replies" : `View ${replyCount} ${replyCount === 1 ? "reply" : "replies"}`}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {expanded ? (
+                      <View>
+                        {replies.map((reply) => (
+                          <View key={reply.id}>{renderCommentRow(reply, item)}</View>
+                        ))}
+                        {loadingReplyIds.has(item.id) ? (
+                          <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
+                        ) : null}
+                        {replyErrors[item.id] ? (
+                          <TouchableOpacity onPress={() => void loadCommentReplies(item.id, replyErrorCursors[item.id])} style={styles.replyToggle}>
+                            <Text style={[styles.commentActionText, { color: "#E5484D" }]}>
+                              {replyErrors[item.id]} Tap to retry.
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {replyNextCursors[item.id] ? (
+                          <TouchableOpacity
+                            disabled={loadingReplyIds.has(item.id)}
+                            onPress={() => void loadCommentReplies(item.id, replyNextCursors[item.id])}
+                            style={styles.replyToggle}
+                          >
+                            <Text style={[styles.commentActionText, { color: colors.primary }]}>View more replies</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              }}
+              ListEmptyComponent={!commentsLoading ? (
+                <Text style={[styles.emptyCopy, { color: colors.textSecondary }]}>No comments yet. Start the conversation.</Text>
+              ) : null}
+              ListFooterComponent={commentsLoadingMore ? (
+                <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
+              ) : commentsNextCursor ? (
+                <TouchableOpacity onPress={() => void loadMoreComments()} style={styles.replyToggle}>
+                  <Text style={[styles.commentActionText, { color: colors.primary }]}>Load more comments</Text>
+                </TouchableOpacity>
+              ) : null}
+            />
+          </View>
           {mentionQuery !== null && mentionQuery.length > 0 ? (
             <View style={[styles.mentionSuggestions, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               {mentionLoading ? <ActivityIndicator size="small" color={colors.primary} style={styles.mentionLoader} /> : mentionResults.length ? mentionResults.slice(0, 5).map((runner) => (

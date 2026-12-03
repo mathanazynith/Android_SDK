@@ -219,21 +219,19 @@ export default function NotificationsScreen() {
         ));
     }, [visibleNotifications]);
   
-    const openNotification = async (notification: AppNotification) => {
+    const openNotification = (notification: AppNotification) => {
       setActionError(null);
-      try {
-        await markRead(notification);
-      } catch (requestError) {
-        setActionError('This notification could not be marked as read.');
-        console.warn('[Notifications] Mark read failed', requestError);
-      }
-  
       const destination = getNotificationDestination(notification.type, {
         ...notification.data,
         title: notification.title,
         message: notification.message,
       });
       if (destination) router.push(destination as never);
+
+      void markRead(notification).catch((requestError) => {
+        setActionError('This notification could not be marked as read.');
+        console.warn('[Notifications] Mark read failed', requestError);
+      });
     };
   
     const handleMarkAllRead = async () => {
