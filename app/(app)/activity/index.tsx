@@ -1771,6 +1771,16 @@ export default function ActivityScreen() {
 
       <MotionEntrance delay={45}>
         <View>
+          <View style={styles.workoutCountRow}>
+            <View
+              accessibilityRole="summary"
+              accessibilityLabel={`${totalWorkoutsDisplay} workouts`}
+              style={[styles.workoutCountBadge, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            >
+              <Text style={[styles.workoutCountValue, { color: colors.primary }]}>{totalWorkoutsDisplay}</Text>
+              <Text style={[styles.workoutCountLabel, { color: colors.text }]}>Workouts</Text>
+            </View>
+          </View>
           <View style={styles.filterHeaderRow}>
             <FilterTile
               label={activityTypeOptions.find((option) => option.value === selectedType)?.label ?? 'All types'}
@@ -1805,14 +1815,6 @@ export default function ActivityScreen() {
               primaryTextColor={colors.text}
               isActive={selectedDistanceRange !== 'all'}
             />
-            <View
-              accessibilityRole="summary"
-              accessibilityLabel={`${totalWorkoutsDisplay} workouts`}
-              style={[styles.workoutCountBadge, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            >
-              <Text style={[styles.workoutCountValue, { color: colors.primary }]}>{totalWorkoutsDisplay}</Text>
-              <Text style={[styles.workoutCountLabel, { color: colors.text }]}>Workouts</Text>
-            </View>
           </View>
           {hasActiveHistoryFilters && (
             <View style={styles.appliedFiltersRow}>
@@ -2383,7 +2385,8 @@ const styles = StyleSheet.create({
   headingCopy: { flex: 1, minWidth: 0 },
   headingActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   filterHeaderRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-  workoutCountBadge: { minHeight: 36, marginLeft: 'auto', flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 9, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
+  workoutCountRow: { width: '100%', flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 8 },
+  workoutCountBadge: { minHeight: 36, flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 9, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
   workoutCountValue: { fontSize: 13, lineHeight: 17, fontWeight: '900', flexShrink: 0 },
   workoutCountLabel: { fontSize: 11, lineHeight: 15, fontWeight: '700', flexShrink: 0 },
   appliedFiltersRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 },
@@ -2419,7 +2422,7 @@ const styles = StyleSheet.create({
   optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 2 },
   optionText: { fontSize: 14, fontWeight: '600' },
   scrollContent: { paddingBottom: 118 },
-  sectionHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingBottom: 8 },
+  sectionHeader: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 4, paddingBottom: 6 },
   sectionTitle: { flex: 1, fontSize: 19, fontWeight: '700' },
   sectionCount: { fontSize: 12, fontWeight: '600' },
   dayHeader: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 12, paddingRight: 4, marginTop: 2 },
