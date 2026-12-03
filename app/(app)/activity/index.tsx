@@ -328,6 +328,71 @@ const FilterTile = memo(function FilterTile({
   );
 });
 
+const DateFilterTile = memo(function DateFilterTile({
+  selectedDateFilter,
+  filterDate,
+  anchorRef,
+  accentColor,
+  surfaceColor,
+  borderColor,
+  primaryTextColor,
+  onSelectFilter,
+  onSelectDate,
+}: {
+  selectedDateFilter: ActivityDateFilter;
+  filterDate: Date;
+  anchorRef: { current: View | null };
+  accentColor: string;
+  surfaceColor: string;
+  borderColor: string;
+  primaryTextColor: string;
+  onSelectFilter: () => void;
+  onSelectDate: () => void;
+}) {
+  const isActive = selectedDateFilter !== 'all';
+  const foregroundColor = isActive ? '#000000' : primaryTextColor;
+
+  return (
+    <View
+      ref={anchorRef}
+      style={[
+        styles.filterBarButton,
+        styles.dateFilterButton,
+        {
+          backgroundColor: isActive ? accentColor : surfaceColor,
+          borderColor: isActive ? accentColor : borderColor,
+        },
+      ]}
+    >
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`Date filter: ${activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}`}
+        activeOpacity={0.75}
+        onPress={onSelectFilter}
+        style={styles.dateFilterModeAction}
+      >
+        <MaterialCommunityIcons name="calendar-month" size={14} color={foregroundColor} />
+        <Text numberOfLines={1} style={[styles.filterBarText, { color: isActive ? '#000000' : '#2196F3' }]}>
+          {activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}
+        </Text>
+        <Feather name="chevron-down" size={14} color={foregroundColor} />
+      </TouchableOpacity>
+      {isActive && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Change selected date, ${formatDateLabel(filterDate)}`}
+          activeOpacity={0.75}
+          onPress={onSelectDate}
+          style={[styles.dateFilterDateAction, { borderLeftColor: 'rgba(0,0,0,0.18)' }]}
+        >
+          <Text numberOfLines={1} style={styles.dateFilterDateText}>{formatDateLabel(filterDate)}</Text>
+          <Feather name="calendar" size={12} color="#000000" />
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+});
+
 const ActivityCard = memo(function ActivityCard({
   activity,
   accountId,
@@ -1642,6 +1707,8 @@ export default function ActivityScreen() {
   const hasActiveHistoryFilters = selectedType !== 'All types'
     || selectedDateFilter !== 'all'
     || selectedDistanceRange !== 'all';
+  const hasVisibleAppliedFilterChips = selectedType !== 'All types'
+    || selectedDistanceRange !== 'all';
   const totalWorkoutsDisplay = useMemo(() => {
     if (hasActiveHistoryFilters) {
       const visibleCount = visibleActivities.length.toLocaleString();
@@ -1771,16 +1838,6 @@ export default function ActivityScreen() {
 
       <MotionEntrance delay={45}>
         <View>
-          <View style={styles.workoutCountRow}>
-            <View
-              accessibilityRole="summary"
-              accessibilityLabel={`${totalWorkoutsDisplay} workouts`}
-              style={[styles.workoutCountBadge, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            >
-              <Text style={[styles.workoutCountValue, { color: colors.primary }]}>{totalWorkoutsDisplay}</Text>
-              <Text style={[styles.workoutCountLabel, { color: colors.text }]}>Workouts</Text>
-            </View>
-          </View>
           <View style={styles.filterHeaderRow}>
             <FilterTile
               label={activityTypeOptions.find((option) => option.value === selectedType)?.label ?? 'All types'}
@@ -1793,16 +1850,19 @@ export default function ActivityScreen() {
               primaryTextColor={colors.text}
               isActive={selectedType !== 'All types'}
             />
-            <FilterTile
-              label={activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}
-              icon="calendar-month"
-              onPress={() => openFilterPopover('date', dateFilterAnchorRef, 250)}
+            <DateFilterTile
+              selectedDateFilter={selectedDateFilter}
+              filterDate={filterDate}
               anchorRef={dateFilterAnchorRef}
               accentColor={colors.primary}
               surfaceColor={colors.surface}
               borderColor={colors.border}
               primaryTextColor={colors.text}
-              isActive={selectedDateFilter !== 'all'}
+              onSelectFilter={() => openFilterPopover('date', dateFilterAnchorRef, 250)}
+              onSelectDate={() => launchFromView(dateFilterAnchorRef.current, (origin) => {
+                setDatePickerLaunchOrigin(origin);
+                setShowNativeDatePicker(true);
+              })}
             />
             <FilterTile
               label={activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? 'Any distance'}
@@ -1816,7 +1876,7 @@ export default function ActivityScreen() {
               isActive={selectedDistanceRange !== 'all'}
             />
           </View>
-          {hasActiveHistoryFilters && (
+          {hasVisibleAppliedFilterChips && (
             <View style={styles.appliedFiltersRow}>
               <Text style={[styles.appliedFiltersLabel, { color: colors.textSecondary }]}>Applied filters:</Text>
               {selectedType !== 'All types' && (
@@ -1829,35 +1889,6 @@ export default function ActivityScreen() {
                     accessibilityLabel="Remove activity type filter"
                     hitSlop={6}
                     onPress={() => setSelectedType('All types')}
-                    style={styles.appliedFilterRemove}
-                  >
-                    <Feather name="x" size={13} color={colors.textSecondary} />
-                  </TouchableOpacity>
-                </View>
-              )}
-              {selectedDateFilter !== 'all' && (
-                <View style={[styles.appliedFilterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Change applied date filter"
-                    onPress={() => launchFromView(datePickerAnchorRef.current, (origin) => {
-                      setDatePickerLaunchOrigin(origin);
-                      setShowNativeDatePicker(true);
-                    })}
-                    style={styles.appliedFilterMainAction}
-                  >
-                    <Text numberOfLines={1} style={[styles.appliedFilterText, { color: colors.text }]}>
-                      {activityDateOptions.find((option) => option.value === selectedDateFilter)?.label}: {formatDateLabel(filterDate)}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Remove date filter"
-                    hitSlop={6}
-                    onPress={() => {
-                      setSelectedDateFilter('all');
-                      setFilterDate(new Date());
-                    }}
                     style={styles.appliedFilterRemove}
                   >
                     <Feather name="x" size={13} color={colors.textSecondary} />
@@ -2114,6 +2145,16 @@ export default function ActivityScreen() {
         <FlatList
           ref={activityListRef}
           data={activityRows}
+          ListHeaderComponent={(
+            <View
+              accessibilityRole="summary"
+              accessibilityLabel={`Total workouts: ${totalWorkoutsDisplay}`}
+              style={styles.totalWorkoutSummaryRow}
+            >
+              <Text style={[styles.totalWorkoutSummaryLabel, { color: colors.text }]}>Total Workouts</Text>
+              <Text style={[styles.totalWorkoutSummaryCount, { color: colors.primary }]}>{totalWorkoutsDisplay}</Text>
+            </View>
+          )}
           extraData={listExtraData}
           keyExtractor={(item) => item.key}
           renderItem={renderActivityRow}
@@ -2385,14 +2426,12 @@ const styles = StyleSheet.create({
   headingCopy: { flex: 1, minWidth: 0 },
   headingActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   filterHeaderRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-  workoutCountRow: { width: '100%', flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 8 },
-  workoutCountBadge: { minHeight: 36, flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 9, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
-  workoutCountValue: { fontSize: 13, lineHeight: 17, fontWeight: '900', flexShrink: 0 },
-  workoutCountLabel: { fontSize: 11, lineHeight: 15, fontWeight: '700', flexShrink: 0 },
+  totalWorkoutSummaryRow: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingLeft: 12, paddingRight: 4, paddingTop: 4, paddingBottom: 4 },
+  totalWorkoutSummaryLabel: { fontSize: 14, fontWeight: '700' },
+  totalWorkoutSummaryCount: { fontSize: 12, fontWeight: '700' },
   appliedFiltersRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 },
   appliedFiltersLabel: { fontSize: 11, lineHeight: 16, fontWeight: '700' },
   appliedFilterChip: { maxWidth: '100%', minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 9, paddingRight: 3, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
-  appliedFilterMainAction: { minWidth: 0, minHeight: 28, justifyContent: 'center', flex: 1, flexShrink: 1 },
   appliedFilterText: { flexShrink: 1, fontSize: 11, lineHeight: 15, fontWeight: '700' },
   appliedFilterRemove: { width: 25, height: 26, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   clearFiltersAction: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 5 },
@@ -2414,6 +2453,10 @@ const styles = StyleSheet.create({
   deleteSelectedButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   deleteButtonChevron: { position: 'absolute', right: 14, width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.18)' },
   filterBarButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 10, borderWidth: 1, minHeight: 36, flexShrink: 0 },
+  dateFilterButton: { paddingHorizontal: 0, paddingVertical: 0, gap: 0, overflow: 'hidden' },
+  dateFilterModeAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 7, paddingRight: 5 },
+  dateFilterDateAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 7, borderLeftWidth: StyleSheet.hairlineWidth },
+  dateFilterDateText: { color: '#000000', fontSize: 11, lineHeight: 15, fontWeight: '700' },
   filterPopoverBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.12)' },
   filterPopoverCard: { position: 'absolute', borderWidth: 1, borderRadius: 14, padding: 8, overflow: 'visible', elevation: 18, shadowColor: '#000000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.18, shadowRadius: 14 },
   filterPopoverScroll: { flexGrow: 0, flexShrink: 1 },
