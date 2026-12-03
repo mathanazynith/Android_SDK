@@ -49,6 +49,7 @@ export interface Question {
   page_no?: number;
   question_order?: number;
   slug?: string;
+  assignment_role?: string;
   isGoalQuestion?: boolean;
   allowed_input_units?: string;  // comma-separated
   selection_count_source_id?: number | null;
@@ -208,6 +209,7 @@ class AssessmentService {
     page_no: item.page_no,
     question_order: item.question_order,
     slug: item.slug,
+    assignment_role: item.assignment_role,
     isGoalQuestion: Boolean(item.is_goal_question),
     allowed_input_units: Array.isArray(item.input_units)
       ? item.input_units.join(",")
@@ -256,7 +258,8 @@ class AssessmentService {
   
   async submitAnswers(
   assessmentId: number,
-  answers: AnswerPayload[]
+  answers: AnswerPayload[],
+  goalSelection?: { option: "AGGRESSIVE" | "SYSTEM_PREDICTED"; time: string }
 ): Promise<{
   saved: boolean;
   complete: boolean;
@@ -291,7 +294,8 @@ class AssessmentService {
 
   const response = await assessmentAPI.submitAnswers(
     assessmentId,
-    convertedAnswers
+    convertedAnswers,
+    goalSelection
   );
 
   const data = response.data;

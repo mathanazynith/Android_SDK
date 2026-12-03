@@ -55,7 +55,7 @@ export default function WorkoutCard({ workout, onPress, onSwap, isSelected = fal
               </View>
             )}
           </View>
-          <Text style={[styles.titleText, { color: colors.text }]} numberOfLines={1}>{workout.title}</Text>
+          <Text style={[styles.titleText, { color: colors.text }]}>{workout.title}</Text>
         </View>
         {onSwap ? (
           <TouchableOpacity

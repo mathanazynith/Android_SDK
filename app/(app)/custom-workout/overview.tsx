@@ -403,7 +403,7 @@ function StepCard({
             <StepSilhouette type={category} size={18} color={color} />
           </View>
           <View style={styles.stepLeftColumn}>
-            <Text style={styles.stepTitle} numberOfLines={1}>
+            <Text style={styles.stepTitle}>
               {step.title}
             </Text>
 
@@ -420,7 +420,7 @@ function StepCard({
             ) : null}
 
             {step.notes ? (
-              <Text style={styles.stepNotes} numberOfLines={1}>
+              <Text style={styles.stepNotes}>
                 📝 {step.notes}
               </Text>
             ) : null}
@@ -2711,6 +2711,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean = false) => StyleShee
   },
   stepLeftColumn: {
     flex: 1,
+    minWidth: 0,
     marginRight: 10,
   },
   stepTitle: {

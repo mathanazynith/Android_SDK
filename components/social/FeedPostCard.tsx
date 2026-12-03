@@ -119,8 +119,8 @@ export function FeedPostCard({
           <Avatar name={name} imageUrl={post.author.avatar_url || undefined} size={34} />
         </TouchableOpacity>
         <TouchableOpacity style={styles.authorInfo} accessibilityRole="button" accessibilityLabel={`Open ${name}'s profile`} onPress={onAuthorPress}>
-          <Text style={[styles.authorName, { color: colors.text }]} numberOfLines={1}>{name}</Text>
-          <Text style={[styles.username, { color: colors.textSecondary }]} numberOfLines={1}>@{post.author.username}</Text>
+          <Text style={[styles.authorName, { color: colors.text }]}>{name}</Text>
+          <Text style={[styles.username, { color: colors.textSecondary }]}>@{post.author.username}</Text>
         </TouchableOpacity>
         <Text style={[styles.postTime, { color: colors.textTertiary }]}>{formatRelativeTime(post.created_at)}</Text>
         <AnchoredMoreButton
@@ -188,9 +188,6 @@ export function FeedPostCard({
         >
           <Feather name="message-square" size={15} color={colors.primary} />
           <Text style={[styles.actionCount, { color: colors.primary }]}>{post.comment_count}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" onPress={onComments} style={styles.actionLink}>
-          <Text style={[styles.actionLinkText, { color: colors.primary }]}>Comments</Text>
         </TouchableOpacity>
         <TouchableOpacity
           ref={detailsButtonRef}

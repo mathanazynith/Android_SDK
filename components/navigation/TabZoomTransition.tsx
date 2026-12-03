@@ -33,6 +33,7 @@ interface TabZoomTransitionProps {
   style?: StyleProp<ViewStyle>;
   animate?: boolean;
   manualClose?: boolean;
+  opaqueTransition?: boolean;
   launchOrigin?: DashboardLaunchOrigin;
   originDuration?: number;
   originCloseDuration?: number;
@@ -43,6 +44,7 @@ export default function TabZoomTransition({
   style,
   animate = true,
   manualClose = false,
+  opaqueTransition = false,
   launchOrigin,
   originDuration,
   originCloseDuration,
@@ -242,7 +244,7 @@ export default function TabZoomTransition({
           ? launchOrigin
             ? hasOriginRect
               ? new Keyframe({
-                  0: { opacity: 0, borderRadius: Math.min(24, Math.max(8, Math.min(launchOrigin!.width!, launchOrigin!.height!) * 0.2)), transform: [{ scaleX: originScaleX }, { scaleY: originScaleY }] },
+                  0: { opacity: opaqueTransition ? 1 : 0, borderRadius: Math.min(24, Math.max(8, Math.min(launchOrigin!.width!, launchOrigin!.height!) * 0.2)), transform: [{ scaleX: originScaleX }, { scaleY: originScaleY }] },
                   100: {
                     opacity: 1,
                     borderRadius: 0,
@@ -251,7 +253,7 @@ export default function TabZoomTransition({
                   },
                 }).duration(originDuration ?? 440)
               : new Keyframe({
-                  0: { opacity: 0, transform: [{ scale: 0.94 }] },
+                  0: { opacity: opaqueTransition ? 1 : 0, transform: [{ scale: 0.94 }] },
                   100: { opacity: 1, transform: [{ scale: 1 }], easing: OPEN_EASING },
                 }).duration(360)
             : new Keyframe({
@@ -264,7 +266,7 @@ export default function TabZoomTransition({
             ? new Keyframe({
                 0: { opacity: 1, borderRadius: 0, transform: [{ scaleX: 1 }, { scaleY: 1 }] },
                 100: {
-                  opacity: 0,
+                  opacity: opaqueTransition ? 1 : 0,
                   borderRadius: Math.min(24, Math.max(8, Math.min(launchOrigin.width!, launchOrigin.height!) * 0.2)),
                   transform: [{ scaleX: originScaleX }, { scaleY: originScaleY }],
                   easing: CLOSE_EASING,
@@ -273,7 +275,7 @@ export default function TabZoomTransition({
             : launchOrigin
               ? new Keyframe({
                   0: { opacity: 1, transform: [{ scale: 1 }] },
-                  100: { opacity: 0, transform: [{ scale: 0.94 }], easing: CLOSE_EASING },
+                  100: { opacity: opaqueTransition ? 1 : 0, transform: [{ scale: 0.94 }], easing: CLOSE_EASING },
                 }).duration(360)
               : new Keyframe({
                   0: { opacity: 1, transform: [{ scale: 1 }] },

@@ -622,7 +622,7 @@ export default function CustomWorkoutCards() {
                 </TouchableOpacity>
               )}
             </View>
-            <Text style={styles.cardTitle} numberOfLines={1}>
+            <Text style={styles.cardTitle}>
               {item.title || "Custom Workout"}
             </Text>
           </View>
@@ -704,7 +704,7 @@ export default function CustomWorkoutCards() {
 
         {/* Notes if any */}
         {item.notes ? (
-          <Text style={styles.cardNotes} numberOfLines={2}>
+          <Text style={styles.cardNotes}>
             📝 {item.notes}
           </Text>
         ) : null}
@@ -1263,7 +1263,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) =>
       backgroundColor: "transparent",
     },
     dateBadgeText: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
-    cardTitle: { color: colors.textPrimary, fontSize: 19, fontWeight: "700" },
+    cardTitle: { flexShrink: 1, minWidth: 0, color: colors.textPrimary, fontSize: 19, fontWeight: "700" },
     cardHeaderRight: {
       flexDirection: "row",
       alignItems: "center",

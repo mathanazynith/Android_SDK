@@ -3,8 +3,8 @@ import { router, useGlobalSearchParams, usePathname } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import Animated, {
-  cancelAnimation,
   useAnimatedStyle,
+  useDerivedValue,
   useReducedMotion,
   useSharedValue,
   withSpring,
@@ -182,9 +182,14 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
   const activeIndex = visibleTabs.findIndex((tab) => isTabActive(pathname, tab.route, selfProfileTab));
   const tabContentWidth = Math.max(0, rowWidth - tabRowHorizontalPadding * 2);
   const tabWidth = tabContentWidth > 0 ? tabContentWidth / visibleTabs.length : 0;
-  const glowTranslateX = useSharedValue(0);
-  const hasPositionedIndicator = useRef(false);
-  const previousTabCount = useRef(visibleTabs.length);
+  const indicatorTargetX = activeIndex >= 0 && rowWidth > 0
+    ? tabRowHorizontalPadding + activeIndex * tabWidth + (tabWidth - activeIndicatorSize) / 2
+    : 0;
+  const glowTranslateX = useDerivedValue(() => (
+    reduceMotion
+      ? indicatorTargetX
+      : withSpring(indicatorTargetX, { damping: 20, stiffness: 160, mass: 1 })
+  ), [indicatorTargetX, reduceMotion]);
 
   useEffect(() => {
     if (!isWorkoutPlanLoaded && !isWorkoutPlanLoading) void fetchWorkoutPlan();
@@ -193,30 +198,6 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
   useEffect(() => {
     tabNavigationPending.current = false;
   }, [pathname]);
-
-  useEffect(() => {
-    if (activeIndex < 0 || rowWidth <= 0) return;
-
-    const targetX = tabRowHorizontalPadding + activeIndex * tabWidth + (tabWidth - activeIndicatorSize) / 2;
-    const tabCountChanged = previousTabCount.current !== visibleTabs.length;
-    previousTabCount.current = visibleTabs.length;
-    cancelAnimation(glowTranslateX);
-    if (reduceMotion || tabCountChanged || !hasPositionedIndicator.current) {
-      glowTranslateX.value = targetX;
-      hasPositionedIndicator.current = true;
-    } else {
-      glowTranslateX.value = withSpring(targetX, { damping: 20, stiffness: 160, mass: 1 });
-    }
-  }, [
-    activeIndex,
-    activeIndicatorSize,
-    glowTranslateX,
-    reduceMotion,
-    rowWidth,
-    tabRowHorizontalPadding,
-    tabWidth,
-    visibleTabs.length,
-  ]);
 
   const glowStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: glowTranslateX.value }],
@@ -303,8 +284,8 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
           ]}
         />
       ) : null}
-      {visibleTabs.map((tab) => {
-        const active = isTabActive(pathname, tab.route, selfProfileTab);
+      {visibleTabs.map((tab, index) => {
+        const active = index === activeIndex;
         return (
           <TabButton
             key={tab.label}

@@ -118,8 +118,11 @@ export default function RunnerProfileScreen() {
   const [commentPost, setCommentPost] = useState<SocialPost | null>(null);
   const [comments, setComments] = useState<SocialComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsNextCursor, setCommentsNextCursor] = useState<string | null>(null);
+  const [loadingMoreComments, setLoadingMoreComments] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [commentText, setCommentText] = useState("");
+  const commentsLoadRequestId = useRef(0);
   const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
   const [editCaption, setEditCaption] = useState("");
   const [editVisibility, setEditVisibility] = useState<SocialPostVisibility>("PUBLIC");
@@ -505,39 +508,110 @@ export default function RunnerProfileScreen() {
   }, [likingPostIds, patchPost]);
 
   const openComments = useCallback(async (post: SocialPost) => {
+    const requestId = ++commentsLoadRequestId.current;
     setCommentPost(post);
     setComments([]);
     setCommentText("");
+    setCommentsNextCursor(null);
+    setLoadingMoreComments(false);
     setCommentsLoading(true);
     try {
       const response = await socialAPI.getComments(post.id);
-      setComments(extractApiResults<SocialComment>(response.data));
+      if (commentsLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments(page.results);
+      setCommentsNextCursor(page.next_cursor ?? null);
     } catch (commentsError) {
-      Alert.alert("Unable to load comments", getBackendErrorMessage(commentsError));
+      if (commentsLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load comments", getBackendErrorMessage(commentsError));
+      }
     } finally {
-      setCommentsLoading(false);
+      if (commentsLoadRequestId.current === requestId) setCommentsLoading(false);
     }
   }, []);
 
-  const sendComment = useCallback(async () => {
-    if (!commentPost || !commentText.trim() || sendingComment) return;
+  const loadMoreComments = useCallback(async () => {
+    if (!commentPost || !commentsNextCursor || loadingMoreComments) return;
+    const requestId = commentsLoadRequestId.current;
+    const postId = commentPost.id;
+    setLoadingMoreComments(true);
+    try {
+      const response = await socialAPI.getComments(postId, commentsNextCursor);
+      if (commentsLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments((current) => {
+        const knownIds = new Set(current.map((comment) => comment.id));
+        return [...current, ...page.results.filter((comment) => !knownIds.has(comment.id))];
+      });
+      setCommentsNextCursor(page.next_cursor ?? null);
+    } catch (commentsError) {
+      if (commentsLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load more comments", getBackendErrorMessage(commentsError));
+      }
+    } finally {
+      if (commentsLoadRequestId.current === requestId) setLoadingMoreComments(false);
+    }
+  }, [commentPost, commentsNextCursor, loadingMoreComments]);
+
+  const closeComments = useCallback(() => {
+    commentsLoadRequestId.current += 1;
+    setCommentPost(null);
+    setCommentsLoading(false);
+    setLoadingMoreComments(false);
+  }, []);
+
+  const sendComment = useCallback(async (parentId?: number): Promise<SocialComment | null> => {
+    if (!commentPost || !commentText.trim() || sendingComment) return null;
     setSendingComment(true);
     try {
-      const response = await socialAPI.addComment(commentPost.id, commentText.trim());
+      const response = await socialAPI.addComment(commentPost.id, commentText.trim(), parentId);
       const createdComment = response.data.data;
-      setComments((current) => [createdComment, ...current]);
+      if (parentId === undefined) {
+        setComments((current) => [createdComment, ...current]);
+      } else {
+        setComments((current) => current.map((comment) => comment.id === parentId
+          ? { ...comment, reply_count: comment.reply_count + 1 }
+          : comment));
+      }
       patchPost(commentPost.id, {
         comment_count: createdComment.comment_count ?? commentPost.comment_count + 1,
       });
       setCommentText("");
+      return createdComment;
     } catch (commentError) {
       Alert.alert("Unable to add comment", getBackendErrorMessage(commentError));
+      return null;
     } finally {
       setSendingComment(false);
     }
   }, [commentPost, commentText, patchPost, sendingComment]);
 
-  const deleteComment = useCallback((comment: SocialComment) => {
+  const editComment = useCallback(async (comment: SocialComment, body: string): Promise<SocialComment | null> => {
+    if (sendingComment) return null;
+    setSendingComment(true);
+    try {
+      const response = await socialAPI.updateComment(comment.id, body);
+      return response.data.data;
+    } catch (commentError) {
+      Alert.alert("Unable to update comment", getBackendErrorMessage(commentError));
+      return null;
+    } finally {
+      setSendingComment(false);
+    }
+  }, [sendingComment]);
+
+  const handleCommentEdited = useCallback((comment: SocialComment) => {
+    if (comment.parent_id !== null) return;
+    setComments((current) => current.map((item) => item.id === comment.id ? comment : item));
+  }, []);
+
+  const handleCommentLikeChanged = useCallback((commentId: number, liked: boolean, likeCount: number) => {
+    setComments((current) => current.map((comment) => comment.id === commentId
+      ? { ...comment, liked_by_me: liked, like_count: likeCount }
+      : comment));
+  }, []);
+
+  const deleteComment = useCallback((comment: SocialComment, onDeleted?: () => void) => {
     if (!comment.can_delete || !commentPost) return;
     Alert.alert("Delete comment?", "This comment will be removed.", [
       { text: "Cancel", style: "cancel" },
@@ -547,16 +621,31 @@ export default function RunnerProfileScreen() {
         onPress: () => {
           void (async () => {
             const previousCount = commentPost.comment_count;
-            setComments((current) => current.filter((item) => item.id !== comment.id));
-            patchPost(commentPost.id, { comment_count: Math.max(0, previousCount - 1) });
+            const parentId = comment.parent_id;
+            const removedCount = parentId === null ? 1 + comment.reply_count : 1;
+            if (parentId === null) {
+              setComments((current) => current.filter((item) => item.id !== comment.id));
+            } else {
+              setComments((current) => current.map((item) => item.id === parentId
+                ? { ...item, reply_count: Math.max(0, item.reply_count - 1) }
+                : item));
+            }
+            patchPost(commentPost.id, { comment_count: Math.max(0, previousCount - removedCount) });
             try {
               const response = await socialAPI.deleteComment(commentPost.id, comment.id);
               const authoritativeCount = response.data?.data?.comment_count;
               if (Number.isFinite(authoritativeCount)) {
                 patchPost(commentPost.id, { comment_count: authoritativeCount });
               }
+              onDeleted?.();
             } catch (deleteError) {
-              setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+              if (parentId === null) {
+                setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+              } else {
+                setComments((current) => current.map((item) => item.id === parentId
+                  ? { ...item, reply_count: item.reply_count + 1 }
+                  : item));
+              }
               patchPost(commentPost.id, { comment_count: previousCount });
               Alert.alert("Unable to delete comment", getBackendErrorMessage(deleteError));
             }
@@ -798,8 +887,8 @@ export default function RunnerProfileScreen() {
             </View>
           </View>
           <View style={styles.profileDetails}>
-            <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{profile.full_name || profile.username}</Text>
-            <Text numberOfLines={1} style={[styles.username, { color: colors.textSecondary }]}>@{profile.username}</Text>
+            <Text style={[styles.name, { color: colors.text }]}>{profile.full_name || profile.username}</Text>
+            <Text style={[styles.username, { color: colors.textSecondary }]}>@{profile.username}</Text>
             {profile.is_private ? <View style={styles.privateBadge}><Feather name="lock" size={11} color={colors.textSecondary} /><Text style={[styles.privateText, { color: colors.textSecondary }]}>Private account</Text></View> : null}
           </View>
         </View>
@@ -893,10 +982,10 @@ export default function RunnerProfileScreen() {
         >
           <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
           <View style={styles.connectionCopy}>
-            <Text numberOfLines={1} style={[styles.connectionName, { color: colors.text }]}>
+            <Text style={[styles.connectionName, { color: colors.text }]}>
               {item.full_name || item.username}
             </Text>
-            <Text numberOfLines={1} style={[styles.connectionUsername, { color: colors.textSecondary }]}>
+            <Text style={[styles.connectionUsername, { color: colors.textSecondary }]}>
               @{item.username}
             </Text>
           </View>
@@ -982,20 +1071,29 @@ export default function RunnerProfileScreen() {
       <PostCommentsModal
         post={commentPost}
         comments={comments}
+        commentsNextCursor={commentsNextCursor}
         loading={commentsLoading}
+        loadingMoreComments={loadingMoreComments}
         sending={sendingComment}
         text={commentText}
         colors={colors}
         onTextChange={setCommentText}
-        onSend={() => void sendComment()}
-        onClose={() => setCommentPost(null)}
-        onCommentOptions={(comment) => {
+        onSend={(parentId) => sendComment(parentId)}
+        onEditComment={editComment}
+        onCommentEdited={handleCommentEdited}
+        onLikeChanged={handleCommentLikeChanged}
+        onLoadMoreComments={() => void loadMoreComments()}
+        onReportComment={(comment) => beginReport("COMMENT", comment.id)}
+        onClose={closeComments}
+        onCommentOptions={(comment, _anchor, onDeleted) => {
           const buttons: AlertButton[] = [
             { text: "Cancel", style: "cancel" },
-            { text: "Report comment", onPress: () => beginReport("COMMENT", comment.id) },
           ];
+          if (!comment.can_edit) {
+            buttons.push({ text: "Report comment", onPress: () => beginReport("COMMENT", comment.id) });
+          }
           if (comment.can_delete) {
-            buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) });
+            buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment, onDeleted) });
           }
           Alert.alert("Comment options", "Choose an action for this comment.", buttons);
         }}
@@ -1391,8 +1489,8 @@ const styles = StyleSheet.create({
   connectionActionDisabled: { opacity: 0.55 },
   connectionActionText: { fontSize: 12, fontWeight: "700" },
   connectionCopy: { flex: 1, minWidth: 0, gap: 3 },
-  connectionName: { fontSize: 14, fontWeight: "700" },
-  connectionUsername: { fontSize: 12 },
+  connectionName: { flexShrink: 1, minWidth: 0, fontSize: 14, fontWeight: "700" },
+  connectionUsername: { flexShrink: 1, minWidth: 0, fontSize: 12 },
   viewProfileButton: { alignSelf: "stretch", minHeight: 48, marginHorizontal: 16, marginTop: 14, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 10 },
   viewProfileButtonPressed: { opacity: 0.9, transform: [{ scale: 0.99 }] },
   viewProfileButtonText: { fontSize: 14, fontWeight: "700" },

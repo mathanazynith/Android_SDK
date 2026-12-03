@@ -253,10 +253,10 @@ export default function ProfileScreen() {
               <>
                 <Text style={[styles.subscriptionSubtitle, { color: colors.textSecondary }]}>Current plan</Text>
                 <View style={styles.activePlanSummary}>
-                  <Text style={[styles.activePlanName, { color: colors.text }]} numberOfLines={1}>
+                  <Text style={[styles.activePlanName, { color: colors.text }]}>
                     {activeSubscription.plan_name_snapshot || "Active plan"}
                   </Text>
-                  <Text style={[styles.activePlanAmount, { color: colors.textSecondary }]} numberOfLines={1}>
+                  <Text style={[styles.activePlanAmount, { color: colors.textSecondary }]}>
                     {formatSubscriptionAmount(activeSubscription)}
                   </Text>
                 </View>
@@ -366,12 +366,12 @@ const styles = StyleSheet.create({
   subscriptionCard: { minHeight: 70, marginHorizontal: 16, marginTop: 12, paddingHorizontal: 14, borderRadius: 17, borderWidth: 1, flexDirection: "row", alignItems: "center", gap: 12, overflow: "hidden" },
   activeSubscriptionCard: { borderLeftWidth: 3, borderLeftColor: BRAND_GREEN, paddingLeft: 12 },
   subscriptionIcon: { width: 40, height: 40, borderRadius: 13, alignItems: "center", justifyContent: "center" },
-  subscriptionCopy: { flex: 1, gap: 3 },
+  subscriptionCopy: { flex: 1, minWidth: 0, gap: 3 },
   subscriptionTitle: { fontSize: 14, fontWeight: "700" },
   subscriptionSubtitle: { fontSize: 10, fontWeight: "600", letterSpacing: 0.3 },
-  activePlanSummary: { flexDirection: "row", alignItems: "baseline", gap: 8 },
-  activePlanName: { flexShrink: 1, fontSize: 15, fontWeight: "800" },
-  activePlanAmount: { flexShrink: 0, fontSize: 12, fontWeight: "600" },
+  activePlanSummary: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", gap: 8 },
+  activePlanName: { flexShrink: 1, minWidth: 0, fontSize: 15, fontWeight: "800" },
+  activePlanAmount: { flexShrink: 1, fontSize: 12, fontWeight: "600" },
   subscriptionTrailing: { flexDirection: "row", alignItems: "center", gap: 8 },
   statusBadge: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 5 },
   statusDot: { width: 6, height: 6, borderRadius: 3 },

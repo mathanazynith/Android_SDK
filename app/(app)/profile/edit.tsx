@@ -295,7 +295,7 @@ export default function EditProfileScreen() {
           </View>
           <View style={styles.profileDetails}>
             <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>PROFILE PHOTO</Text>
-            <Text style={[styles.profileName, { color: colors.text }]} numberOfLines={1}>{displayName}</Text>
+            <Text style={[styles.profileName, { color: colors.text }]}>{displayName}</Text>
             <TouchableOpacity accessibilityLabel="Change profile picture" accessibilityRole="button" onPress={openPictureOptions} style={[styles.photoAction, { backgroundColor: colors.selected }]} disabled={isUploadingPicture}>
               {isUploadingPicture ? <RunningLoader size={20} fillColor={colors.primary} /> : <Feather name="camera" size={15} color={colors.primary} />}
               <Text style={[styles.photoActionText, { color: colors.primary }]}>{isUploadingPicture ? "Uploading" : "Change photo"}</Text>

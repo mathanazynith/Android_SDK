@@ -228,7 +228,11 @@ export default function NotificationsScreen() {
         console.warn('[Notifications] Mark read failed', requestError);
       }
   
-      const destination = getNotificationDestination(notification.type, notification.data);
+      const destination = getNotificationDestination(notification.type, {
+        ...notification.data,
+        title: notification.title,
+        message: notification.message,
+      });
       if (destination) router.push(destination as never);
     };
   
@@ -391,7 +395,7 @@ export default function NotificationsScreen() {
                         <View style={styles.notificationContent}>
                           <View style={styles.titleLine}>
                             {!notification.is_read ? <View style={styles.unreadDot} /> : null}
-                            <Text style={[styles.notificationTitle, { color: colors.text }]} numberOfLines={2}>
+                            <Text style={[styles.notificationTitle, { color: colors.text }]}>
                               {notification.title}
                             </Text>
                             <Text
@@ -469,9 +473,9 @@ const styles = StyleSheet.create({
     undoButtonText: { fontSize: 14, fontWeight: '800' },
     eventIconImage: { width: 40, height: 40, borderRadius: 10, marginTop: 1, backgroundColor: '#090B0A' },
     notificationContent: { flex: 1, minWidth: 0 },
-    titleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
+    titleLine: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
     unreadDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: BRAND_GREEN, marginTop: 6 },
-    notificationTitle: { flex: 1, fontSize: 14, lineHeight: 19, fontWeight: '700' },
+    notificationTitle: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: '700' },
     timestamp: { width: 64, flexShrink: 0, fontSize: 11, marginTop: 2, textAlign: 'right' },
     message: { fontSize: 13, lineHeight: 19, marginTop: 5 },
     loadMoreButton: { minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: 10, borderRadius: 12, borderWidth: 1 },
