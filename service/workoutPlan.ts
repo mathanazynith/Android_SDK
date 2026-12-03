@@ -12,6 +12,7 @@ export interface CurrentWorkoutSegment {
   rep_distance: number | null;
   duration: number | null;
   target_pace: string | null;
+  pace?: string | null;
   pace_unit: string;
   rest_duration: number | null;
   notes: string;
@@ -34,6 +35,7 @@ export interface CurrentWorkout {
   zone: string;
   warmup: number | null;
   cooldown: number | null;
+  warmup_cooldown_pace?: string | null;
   notes: string;
   priority: number;
   segments: CurrentWorkoutSegment[];

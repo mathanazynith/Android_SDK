@@ -111,6 +111,10 @@ const formatDistance = (metres: number | null, unit: DistanceUnitType) => {
   if (metres == null) return '';
   return unit === 'mi' ? formatDistanceFromMeters(metres, unit) : formatDistanceMeters(metres);
 };
+const formatPlanDistance = (metres: number | null) => {
+  if (metres == null || !Number.isFinite(metres) || metres < 0) return '';
+  return metres < 1000 ? `${Math.round(metres)} m` : `${(metres / 1000).toFixed(2)} km`;
+};
 
 const toWorkoutDetail = (
   workout: CurrentWorkout,
@@ -155,6 +159,105 @@ const toWorkoutDetail = (
     ? Boolean(dbMatch.is_benchmark)
     : Boolean(workout.is_benchmark);
   const workoutDbId = dbMatch?.id || (workout as any).id || (workout as any).workout_id || assignment?.workoutDbId;
+  const repDistanceTotal = workout.segments.reduce((total, segment) => (
+    segment.rep_distance != null && Number.isFinite(segment.rep_distance)
+      ? total + segment.rep_distance * Math.max(1, segment.repeats || 1)
+      : total
+  ), 0);
+  const hasRepDistance = workout.segments.some((segment) => segment.rep_distance != null);
+  const planDistanceMeters = hasRepDistance ? repDistanceTotal : workout.distance;
+  const warmupMeters = workout.warmup ?? dbMatch?.warmup ?? null;
+  const cooldownMeters = workout.cooldown ?? dbMatch?.cooldown ?? null;
+  const warmupSegment = workout.segments.find((segment) => segment.segment_type.toLowerCase().includes('warmup'));
+  const cooldownSegment = workout.segments.find((segment) => segment.segment_type.toLowerCase().includes('cooldown'));
+  const dbWarmupSegment = dbMatch?.segments?.find((segment) => segment.segment_type.toLowerCase().includes('warmup'));
+  const dbCooldownSegment = dbMatch?.segments?.find((segment) => segment.segment_type.toLowerCase().includes('cooldown'));
+  const firstPace = (...values: Array<string | null | undefined>) =>
+    values.find((value) => typeof value === 'string' && value.trim().length > 0) || null;
+  const warmupCooldownPace = firstPace(
+    workout.warmup_cooldown_pace,
+    dbMatch?.warmup_cooldown_pace,
+    dbWarmupSegment?.target_pace,
+    dbWarmupSegment?.pace,
+    warmupSegment?.target_pace,
+    warmupSegment?.pace,
+  );
+  const warmupCooldownPaceUnit = dbMatch?.pace_unit || workout.pace_unit;
+  const warmupPaceValue = firstPace(
+    dbWarmupSegment?.target_pace,
+    dbWarmupSegment?.pace,
+    warmupSegment?.target_pace,
+    warmupSegment?.pace,
+    warmupCooldownPace,
+  );
+  const cooldownPaceValue = firstPace(
+    dbCooldownSegment?.target_pace,
+    dbCooldownSegment?.pace,
+    cooldownSegment?.target_pace,
+    cooldownSegment?.pace,
+    warmupCooldownPace,
+  );
+  const normalizedSegments = workout.segments.map((segment) => {
+    const dbSegment = dbMatch?.segments?.find((candidate) =>
+      candidate.segment_order === segment.segment_order
+      && candidate.segment_type.toLowerCase() === segment.segment_type.toLowerCase()
+    ) || dbMatch?.segments?.find((candidate) =>
+      candidate.segment_type.toLowerCase() === segment.segment_type.toLowerCase()
+    );
+    return {
+      ...segment,
+      rep_distance: segment.rep_distance ?? dbSegment?.rep_distance ?? dbSegment?.distance ?? null,
+      target_pace: segment.target_pace || segment.pace || dbSegment?.target_pace || dbSegment?.pace || null,
+      pace_unit: segment.pace_unit || dbSegment?.pace_unit || dbMatch?.pace_unit || workout.pace_unit,
+    };
+  });
+
+  const applyWarmupCooldownValues = (
+    type: 'warmup' | 'cooldown',
+    distanceMeters: number | null,
+  ) => {
+    const index = normalizedSegments.findIndex((segment) => segment.segment_type.toLowerCase().includes(type));
+    if (index >= 0) {
+      const segment = normalizedSegments[index];
+      normalizedSegments[index] = {
+        ...segment,
+        rep_distance: segment.rep_distance ?? distanceMeters,
+        target_pace: segment.target_pace || warmupCooldownPace,
+        pace_unit: segment.pace_unit || warmupCooldownPaceUnit,
+      };
+      return;
+    }
+    if (distanceMeters == null && !warmupCooldownPace) return;
+
+    const newSegment: CurrentWorkout['segments'][number] = {
+      segment_order: type === 'warmup' ? 0 : normalizedSegments.length + 1,
+      segment_type: type === 'warmup' ? 'Warmup' : 'Cooldown',
+      repeats: 1,
+      rep_distance: distanceMeters,
+      duration: null,
+      target_pace: warmupCooldownPace,
+      pace_unit: warmupCooldownPaceUnit,
+      rest_duration: null,
+      notes: '',
+    };
+    if (type === 'warmup') normalizedSegments.unshift(newSegment);
+    else normalizedSegments.push(newSegment);
+  };
+
+  applyWarmupCooldownValues('warmup', warmupMeters);
+  applyWarmupCooldownValues('cooldown', cooldownMeters);
+  const warmUpPace = formatPaceForUnit(
+    warmupPaceValue,
+    dbWarmupSegment?.pace_unit || warmupSegment?.pace_unit || warmupCooldownPaceUnit,
+    distanceUnit,
+  );
+  const coolDownPace = formatPaceForUnit(
+    cooldownPaceValue,
+    dbCooldownSegment?.pace_unit || cooldownSegment?.pace_unit || warmupCooldownPaceUnit,
+    distanceUnit,
+  );
+  const warmUpDistance = formatDistance(warmupMeters, distanceUnit);
+  const coolDownDistance = formatDistance(cooldownMeters, distanceUnit);
 
   return {
     id: workoutId,
@@ -174,8 +277,8 @@ const toWorkoutDetail = (
     benchmarkType: assignment?.benchmarkType || (isBenchmark ? 'plan' : undefined),
     description,
     instructions: '',
-    warmUp: formatDistance(workout.warmup, distanceUnit),
-    steps: workout.segments.map((segment: CurrentWorkout['segments'][number]) => [
+    warmUp: [warmUpDistance, warmUpPace ? `@ ${warmUpPace}` : ''].filter(Boolean).join(' · '),
+    steps: normalizedSegments.map((segment: CurrentWorkout['segments'][number]) => [
       segment.segment_type,
       segment.repeats > 1 ? `${segment.repeats}×` : '',
       segment.rep_distance != null ? formatDistance(segment.rep_distance, distanceUnit) : '',
@@ -184,15 +287,15 @@ const toWorkoutDetail = (
       segment.rest_duration != null ? `rest ${formatDuration(segment.rest_duration)}` : '',
       segment.notes,
     ].filter(Boolean).join(' · ')).filter(Boolean),
-    coolDown: formatDistance(workout.cooldown, distanceUnit),
+    coolDown: [coolDownDistance, coolDownPace ? `@ ${coolDownPace}` : ''].filter(Boolean).join(' · '),
     estimatedDuration: formatDuration(workout.duration),
     estimatedCalories: '',
     targetPace: formatPaceForUnit(workout.target_pace, workout.pace_unit, distanceUnit),
     heartRateZone: workout.zone,
-    distance: formatDistance(workout.distance, distanceUnit),
-    distanceMeters: workout.distance,
+    distance: formatPlanDistance(planDistanceMeters),
+    distanceMeters: planDistanceMeters,
     notes: workout.notes,
-    segments: workout.segments.map((segment) => ({
+    segments: normalizedSegments.map((segment) => ({
       order: segment.segment_order,
       type: segment.segment_type,
       repeats: segment.repeats,
@@ -224,7 +327,9 @@ export default function TrainingPlanScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void fetchWorkoutPlan();
+      // Refresh the current-plan endpoint so recently added serializer fields
+      // aren't hidden by cached plan data.
+      void fetchWorkoutPlan(true);
     }, [fetchWorkoutPlan]),
   );
 
