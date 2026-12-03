@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, {
   Circle,
@@ -36,6 +37,7 @@ export interface WorkoutShareCardProps {
   isEditable?: boolean;
   showRouteThumbnail?: boolean;
   gender?: string | null;
+  locationLabel?: string | null;
   onTitleChange?: (text: string) => void;
   onSubtitleChange?: (text: string) => void;
   onPressCard?: () => void;
@@ -189,6 +191,7 @@ export const WorkoutShareCard = React.forwardRef<View, WorkoutShareCardProps>(({
   isEditable = false,
   showRouteThumbnail = true,
   gender,
+  locationLabel,
   onTitleChange,
   onSubtitleChange,
   onPressCard,
@@ -396,68 +399,93 @@ export const WorkoutShareCard = React.forwardRef<View, WorkoutShareCardProps>(({
           ) : null}
         </View>
 
-        {/* 3. Small Workout Route Drawing (Lifted safely above stats box; controlled via buttons below image) */}
-        {miniRoute && miniRoute.pathD ? (
-          <View
-            style={[
-              styles.miniMapContainer,
-              {
-                borderColor: activeMiniMapBorder,
-                backgroundColor: activeMiniMapBg,
-                shadowColor: activeMiniMapBorder,
-              },
-            ]}
-          >
-            <Svg width={74} height={74} viewBox="0 0 74 74">
-              {/* Route drop-shadow underlay */}
-              <Path
-                d={miniRoute.pathD}
-                stroke="rgba(0, 0, 0, 0.65)"
-                strokeWidth={4.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                fill="none"
-              />
-              {/* Vibrant GPS Route Line matching active theme */}
-              <Path
-                d={miniRoute.pathD}
-                stroke={activeMiniMapPolyline}
-                strokeWidth={2.8}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                fill="none"
-              />
-              {/* Start point (Green dot) */}
-              {miniRoute.start ? (
-                <Circle
-                  cx={miniRoute.start.x}
-                  cy={miniRoute.start.y}
-                  r={3.2}
-                  fill="#4ADE80"
-                  stroke="#FFFFFF"
-                  strokeWidth={1}
-                />
-              ) : null}
-              {/* End point (Red dot) */}
-              {miniRoute.end ? (
-                <Circle
-                  cx={miniRoute.end.x}
-                  cy={miniRoute.end.y}
-                  r={3.2}
-                  fill="#EF4444"
-                  stroke="#FFFFFF"
-                  strokeWidth={1}
-                />
-              ) : null}
-            </Svg>
-            <View style={[styles.miniMapBadge, { backgroundColor: activeMiniMapBadgeBg }]}>
-              <Text style={[styles.miniMapBadgeText, { color: activeMiniMapBadgeText }]}>ROUTE</Text>
-            </View>
-          </View>
-        ) : null}
-
-        {/* 4. Bottom Data HUD (Styled to match the Theme Artwork Glass Capsule) */}
+        {/* 3 & 4. Bottom Data HUD + Aligned Location Pill & Route Box Row */}
         <View pointerEvents={onPressCard ? 'none' : 'auto'} style={styles.hudContainer}>
+          {(locationLabel || (miniRoute && miniRoute.pathD)) ? (
+            <View style={styles.hudTopRow}>
+              {locationLabel ? (
+                <View
+                  style={[
+                    styles.locationBadge,
+                    {
+                      borderColor: activeBorderColor,
+                      backgroundColor: activeMiniMapBg,
+                    },
+                  ]}
+                >
+                  <Feather name="map-pin" size={11} color={activeIconColor} />
+                  <Text
+                    style={styles.locationBadgeText}
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                  >
+                    {locationLabel}
+                  </Text>
+                </View>
+              ) : (
+                <View />
+              )}
+
+              {miniRoute && miniRoute.pathD ? (
+                <View
+                  style={[
+                    styles.miniMapContainer,
+                    {
+                      borderColor: activeMiniMapBorder,
+                      backgroundColor: activeMiniMapBg,
+                      shadowColor: activeMiniMapBorder,
+                    },
+                  ]}
+                >
+                  <Svg width={74} height={74} viewBox="0 0 74 74">
+                    {/* Route drop-shadow underlay */}
+                    <Path
+                      d={miniRoute.pathD}
+                      stroke="rgba(0, 0, 0, 0.65)"
+                      strokeWidth={4.5}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                    {/* Vibrant GPS Route Line matching active theme */}
+                    <Path
+                      d={miniRoute.pathD}
+                      stroke={activeMiniMapPolyline}
+                      strokeWidth={2.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                    {/* Start point (Green dot) */}
+                    {miniRoute.start ? (
+                      <Circle
+                        cx={miniRoute.start.x}
+                        cy={miniRoute.start.y}
+                        r={3.2}
+                        fill="#4ADE80"
+                        stroke="#FFFFFF"
+                        strokeWidth={1}
+                      />
+                    ) : null}
+                    {/* End point (Red dot) */}
+                    {miniRoute.end ? (
+                      <Circle
+                        cx={miniRoute.end.x}
+                        cy={miniRoute.end.y}
+                        r={3.2}
+                        fill="#EF4444"
+                        stroke="#FFFFFF"
+                        strokeWidth={1}
+                      />
+                    ) : null}
+                  </Svg>
+                  <View style={[styles.miniMapBadge, { backgroundColor: activeMiniMapBadgeBg }]}>
+                    <Text style={[styles.miniMapBadgeText, { color: activeMiniMapBadgeText }]}>ROUTE</Text>
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
           <LinearGradient
             colors={activeHudGradient}
             start={{ x: 0, y: 0 }}
@@ -619,12 +647,39 @@ const styles = StyleSheet.create({
     borderBottomWidth: 0,
     minWidth: 100,
   },
+  hudTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  locationBadge: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.45,
+    shadowRadius: 4,
+    elevation: 6,
+  },
+  locationBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+    flexShrink: 1,
+  },
   miniMapContainer: {
-    position: 'absolute',
-    right: 14,
-    bottom: 142,
     width: 74,
     height: 74,
+    flexShrink: 0,
     borderRadius: 16,
     borderWidth: 1.5,
     overflow: 'hidden',
@@ -634,7 +689,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.45,
     shadowRadius: 8,
     elevation: 8,
-    zIndex: 10,
   },
   miniMapBadge: {
     position: 'absolute',

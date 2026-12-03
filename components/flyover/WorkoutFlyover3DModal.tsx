@@ -212,11 +212,17 @@ export function WorkoutFlyover3DModal({
     return () => clearTimeout(timer);
   }, [visible, hasRoute]);
 
+  const resolvedTitle = useMemo(() => {
+    if (title && title !== 'Workout 3D Flyover') return title;
+    const act = activity as { title?: string | null; activity_name?: string | null; activity_type?: string | null } | null | undefined;
+    return act?.title?.trim() || act?.activity_name?.trim() || act?.activity_type?.trim() || title;
+  }, [title, activity]);
+
   const htmlContent = useMemo(() => {
     if (!hasRoute) return '';
     return generateFlyoverHtml({
       points: resolvedPoints,
-      title,
+      title: resolvedTitle,
       totalDistanceMeters,
       totalDurationSeconds,
       elevationGainMeters,
@@ -225,7 +231,7 @@ export function WorkoutFlyover3DModal({
       mapboxToken: activeMapboxToken,
       maptilerKey: activeMaptilerKey,
     });
-  }, [hasRoute, resolvedPoints, title, totalDistanceMeters, totalDurationSeconds, elevationGainMeters, styleMode, avatarUrl, activeMapboxToken, activeMaptilerKey]);
+  }, [hasRoute, resolvedPoints, resolvedTitle, totalDistanceMeters, totalDurationSeconds, elevationGainMeters, styleMode, avatarUrl, activeMapboxToken, activeMaptilerKey]);
 
   const sendCommand = useCallback((action: string, payload?: unknown) => {
     if (!webViewRef.current) return;
@@ -299,7 +305,7 @@ export function WorkoutFlyover3DModal({
         if (await Sharing.isAvailableAsync()) {
           await Sharing.shareAsync(fileUri, {
             mimeType: isMp4 ? 'video/mp4' : 'video/webm',
-            dialogTitle: `Share ${title}`,
+            dialogTitle: `Share ${resolvedTitle}`,
             UTI: isMp4 ? 'public.movie' : undefined,
           });
         } else {
@@ -314,7 +320,7 @@ export function WorkoutFlyover3DModal({
       setRecordingStatusText('');
       setExportingAction(null);
     }
-  }, [exportingAction, title]);
+  }, [exportingAction, resolvedTitle]);
 
   const onWebViewMessage = useCallback((event: WebViewMessageEvent) => {
     try {
