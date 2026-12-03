@@ -16,6 +16,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  type AlertButton,
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,6 +34,7 @@ import {
   formatRelativeTime,
   sortSocialPosts,
 } from "../../components/social/FeedPostCard";
+import { AnchoredCommentReportButton, CommentLikeButton } from "../../components/social/PostInteractionModals";
 import { launchFromView, releaseLaunchOrigin, resolveLaunchOrigin, type DashboardLaunchOrigin } from "../../components/navigation/dashboardLaunchTransition";
 import { useTheme } from "../../contexts/ThemeContext";
 import { getBackendErrorMessage } from "../../service/api";
@@ -191,8 +193,20 @@ export default function SocialScreen() {
   const [comments, setComments] = useState<SocialComment[]>([]);
   const [reportedCommentIds, setReportedCommentIds] = useState<Set<number>>(() => new Set());
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsNextCursor, setCommentsNextCursor] = useState<string | null>(null);
+  const [commentsLoadingMore, setCommentsLoadingMore] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [commentText, setCommentText] = useState("");
+  const [replyTarget, setReplyTarget] = useState<{ root: SocialComment; username: string } | null>(null);
+  const [editingComment, setEditingComment] = useState<SocialComment | null>(null);
+  const [commentReplies, setCommentReplies] = useState<Record<number, SocialComment[]>>({});
+  const [expandedCommentIds, setExpandedCommentIds] = useState<Set<number>>(() => new Set());
+  const [replyNextCursors, setReplyNextCursors] = useState<Record<number, string | null>>({});
+  const [replyErrorCursors, setReplyErrorCursors] = useState<Record<number, string | null>>({});
+  const [loadingReplyIds, setLoadingReplyIds] = useState<Set<number>>(() => new Set());
+  const [replyErrors, setReplyErrors] = useState<Record<number, string>>({});
+  const commentLoadRequestId = useRef(0);
+  const loadingReplyIdsRef = useRef(new Set<number>());
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionStart, setMentionStart] = useState<number | null>(null);
   const [mentionResults, setMentionResults] = useState<ConnectionUser[]>([]);
@@ -907,19 +921,108 @@ export default function SocialScreen() {
   }, [likingPostIds]);
 
   const openComments = useCallback(async (post: SocialPost) => {
+    const requestId = ++commentLoadRequestId.current;
     setCommentPost(post);
     setComments([]);
     setCommentText("");
+    setReplyTarget(null);
+    setEditingComment(null);
+    setCommentsNextCursor(null);
+    setCommentsLoadingMore(false);
+    setCommentReplies({});
+    setExpandedCommentIds(new Set());
+    setReplyNextCursors({});
+    setReplyErrorCursors({});
+    setLoadingReplyIds(new Set());
+    setReplyErrors({});
     setCommentsLoading(true);
     try {
       const response = await socialAPI.getComments(post.id);
-      setComments(extractApiResults<SocialComment>(response.data).filter((comment) => !blockedIds.has(comment.author.id)));
+      if (commentLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments(page.results.filter((comment) => !blockedIds.has(comment.author.id)));
+      setCommentsNextCursor(page.next_cursor ?? null);
     } catch (error) {
-      Alert.alert("Unable to load comments", getBackendErrorMessage(error));
+      if (commentLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load comments", getBackendErrorMessage(error));
+      }
     } finally {
-      setCommentsLoading(false);
+      if (commentLoadRequestId.current === requestId) setCommentsLoading(false);
     }
   }, [blockedIds]);
+
+  const loadMoreComments = useCallback(async () => {
+    if (!commentPost || !commentsNextCursor || commentsLoadingMore) return;
+    const requestId = commentLoadRequestId.current;
+    const postId = commentPost.id;
+    setCommentsLoadingMore(true);
+    try {
+      const response = await socialAPI.getComments(postId, commentsNextCursor);
+      if (commentLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setComments((current) => {
+        const knownIds = new Set(current.map((comment) => comment.id));
+        return [
+          ...current,
+          ...page.results.filter((comment) => !knownIds.has(comment.id) && !blockedIds.has(comment.author.id)),
+        ];
+      });
+      setCommentsNextCursor(page.next_cursor ?? null);
+    } catch (error) {
+      if (commentLoadRequestId.current === requestId) {
+        Alert.alert("Unable to load more comments", getBackendErrorMessage(error));
+      }
+    } finally {
+      if (commentLoadRequestId.current === requestId) setCommentsLoadingMore(false);
+    }
+  }, [blockedIds, commentPost, commentsLoadingMore, commentsNextCursor]);
+
+  const loadCommentReplies = useCallback(async (commentId: number, cursor?: string | null) => {
+    if (loadingReplyIdsRef.current.has(commentId)) return;
+    const requestId = commentLoadRequestId.current;
+    loadingReplyIdsRef.current.add(commentId);
+    setLoadingReplyIds((current) => new Set(current).add(commentId));
+    try {
+      const response = await socialAPI.getCommentReplies(commentId, cursor);
+      if (commentLoadRequestId.current !== requestId) return;
+      const page = response.data.data;
+      setCommentReplies((current) => {
+        const existing = current[commentId] ?? [];
+        const merged = new Map(existing.map((reply) => [reply.id, reply]));
+        for (const reply of page.results) merged.set(reply.id, reply);
+        return {
+          ...current,
+          [commentId]: [...merged.values()].sort((a, b) => a.id - b.id),
+        };
+      });
+      setReplyNextCursors((current) => ({ ...current, [commentId]: page.next_cursor ?? null }));
+      setReplyErrors((current) => {
+        const next = { ...current };
+        delete next[commentId];
+        return next;
+      });
+      setReplyErrorCursors((current) => {
+        const next = { ...current };
+        delete next[commentId];
+        return next;
+      });
+    } catch (error) {
+      if (commentLoadRequestId.current === requestId) {
+        setReplyErrors((current) => ({
+          ...current,
+          [commentId]: getBackendErrorMessage(error, "Unable to load replies."),
+        }));
+        setReplyErrorCursors((current) => ({ ...current, [commentId]: cursor ?? null }));
+      }
+    } finally {
+      loadingReplyIdsRef.current.delete(commentId);
+      setLoadingReplyIds((current) => {
+        const next = new Set(current);
+        next.delete(commentId);
+        return next;
+      });
+    }
+  }, []);
 
   useEffect(() => {
     if (!notificationPostId) {
@@ -999,13 +1102,61 @@ export default function SocialScreen() {
     setMentionResults([]);
   }, [commentSelection, commentText, mentionStart]);
 
+  const startEditingComment = useCallback((comment: SocialComment) => {
+    setEditingComment(comment);
+    setReplyTarget(null);
+    setCommentText(comment.body);
+    setCommentSelection({ start: comment.body.length, end: comment.body.length });
+    setMentionQuery(null);
+    setMentionStart(null);
+    setMentionResults([]);
+  }, []);
+
   const sendComment = useCallback(async () => {
     if (!commentPost || !commentText.trim() || sendingComment) return;
+    if (!editingComment && commentPost.comments_enabled === false) return;
     setSendingComment(true);
     try {
-      const response = await socialAPI.addComment(commentPost.id, commentText.trim());
+      if (editingComment) {
+        const response = await socialAPI.updateComment(editingComment.id, commentText.trim());
+        const updatedComment = response.data.data;
+        const updateComment = (comment: SocialComment) => comment.id === updatedComment.id ? updatedComment : comment;
+        setComments((current) => current.map(updateComment));
+        setCommentReplies((current) => Object.fromEntries(
+          Object.entries(current).map(([rootId, replies]) => [
+            Number(rootId),
+            replies.map(updateComment),
+          ]),
+        ));
+        setEditingComment(null);
+        setCommentText("");
+        setMentionQuery(null);
+        setMentionStart(null);
+        setMentionResults([]);
+        setCommentSelection(undefined);
+        return;
+      }
+      const parentComment = replyTarget?.root;
+      const response = await socialAPI.addComment(commentPost.id, commentText.trim(), parentComment?.id);
       const createdComment = response.data.data;
-      setComments((current) => [createdComment, ...current]);
+      if (parentComment) {
+        setComments((current) => current.map((comment) => comment.id === parentComment.id
+          ? { ...comment, reply_count: comment.reply_count + 1 }
+          : comment));
+        setExpandedCommentIds((current) => new Set(current).add(parentComment.id));
+        if (commentReplies[parentComment.id]) {
+          setCommentReplies((current) => ({
+            ...current,
+            [parentComment.id]: current[parentComment.id].some((reply) => reply.id === createdComment.id)
+              ? current[parentComment.id]
+              : [...current[parentComment.id], createdComment],
+          }));
+        } else {
+          void loadCommentReplies(parentComment.id);
+        }
+      } else {
+        setComments((current) => [createdComment, ...current]);
+      }
       setPosts((current) => current.map((post) => post.id === commentPost.id
         ? { ...post, comment_count: createdComment.comment_count ?? post.comment_count + 1 }
         : post));
@@ -1016,14 +1167,15 @@ export default function SocialScreen() {
         comment_count: createdComment.comment_count ?? commentPost.comment_count + 1,
       });
       setCommentText("");
+      setReplyTarget(null);
       setMentionQuery(null);
       setCommentSelection(undefined);
     } catch (error) {
-      Alert.alert("Unable to add comment", getBackendErrorMessage(error));
+      Alert.alert(editingComment ? "Unable to update comment" : "Unable to add comment", getBackendErrorMessage(error));
     } finally {
       setSendingComment(false);
     }
-  }, [commentPost, commentText, sendingComment]);
+  }, [commentPost, commentReplies, commentText, editingComment, loadCommentReplies, replyTarget, sendingComment]);
 
   const toggleRunnerFollow = useCallback(async (runner: ConnectionUser) => {
     const shouldUnfollow = runner.relationship === "FOLLOWING" || runner.relationship === "REQUESTED";
@@ -1070,11 +1222,34 @@ export default function SocialScreen() {
   const deleteComment = useCallback((comment: SocialComment) => {
     const previousPost = [...posts, ...myPosts].find((post) => post.id === comment.post_id);
     if (!comment.can_delete || !previousPost) return;
-    const nextCount = Math.max(0, previousPost.comment_count - 1);
+    const parentId = comment.parent_id;
+    const removedCount = parentId === null ? 1 + comment.reply_count : 1;
+    const nextCount = Math.max(0, previousPost.comment_count - removedCount);
     const updateCount = (items: SocialPost[], count: number) => items.map((post) => post.id === comment.post_id
       ? { ...post, comment_count: count }
       : post);
-    setComments((current) => current.filter((item) => item.id !== comment.id));
+    if (parentId === null) {
+      setComments((current) => current.filter((item) => item.id !== comment.id));
+      setExpandedCommentIds((current) => {
+        const next = new Set(current);
+        next.delete(comment.id);
+        return next;
+      });
+      setCommentReplies((current) => {
+        const next = { ...current };
+        delete next[comment.id];
+        return next;
+      });
+      setReplyTarget((current) => current?.root.id === comment.id ? null : current);
+    } else {
+      setCommentReplies((current) => ({
+        ...current,
+        [parentId]: (current[parentId] ?? []).filter((item) => item.id !== comment.id),
+      }));
+      setComments((current) => current.map((item) => item.id === parentId
+        ? { ...item, reply_count: Math.max(0, item.reply_count - 1) }
+        : item));
+    }
     setPosts((current) => updateCount(current, nextCount));
     setMyPosts((current) => updateCount(current, nextCount));
     publishSocialPostPatch(comment.post_id, { comment_count: nextCount });
@@ -1088,7 +1263,19 @@ export default function SocialScreen() {
           publishSocialPostPatch(comment.post_id, { comment_count: commentCount });
         }
       } catch (error) {
-        setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+        if (parentId === null) {
+          setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
+        } else {
+          setCommentReplies((current) => ({
+            ...current,
+            [parentId]: (current[parentId] ?? []).some((item) => item.id === comment.id)
+              ? current[parentId]
+              : [...(current[parentId] ?? []), comment],
+          }));
+          setComments((current) => current.map((item) => item.id === parentId
+            ? { ...item, reply_count: item.reply_count + 1 }
+            : item));
+        }
         setPosts((current) => updateCount(current, previousPost.comment_count));
         setMyPosts((current) => updateCount(current, previousPost.comment_count));
         publishSocialPostPatch(comment.post_id, { comment_count: previousPost.comment_count });
@@ -1101,16 +1288,98 @@ export default function SocialScreen() {
     anchor: { x: number; y: number; width: number; height: number },
   ) => {
     if (!comment.can_delete) {
-      reportComment(comment, anchor);
+      if (String(comment.author.id) !== String(user?.id)) reportComment(comment, anchor);
       return;
     }
-    Alert.alert("Comment options", "Choose an action for this comment.", [
-      { text: "Cancel", style: "cancel" },
-      { text: "Report comment", onPress: () => reportComment(comment, anchor) },
-      { text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) },
-    ]);
-  }, [deleteComment, reportComment]);
+    const buttons: AlertButton[] = [{ text: "Cancel", style: "cancel" }];
+    if (comment.can_edit) {
+      buttons.push({ text: "Edit comment", onPress: () => startEditingComment(comment) });
+    }
+    if (String(comment.author.id) !== String(user?.id)) {
+      buttons.push({ text: "Report comment", onPress: () => reportComment(comment, anchor) });
+    }
+    if (comment.can_delete) {
+      buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) });
+    }
+    Alert.alert("Comment options", "Choose an action for this comment.", buttons);
+  }, [deleteComment, reportComment, startEditingComment, user?.id]);
   const openPostActions = useCallback((post: SocialPost, anchor: { x: number; y: number; width: number; height: number }) => openModeration(post.author, "workout", "POST", post.id, anchor, post.is_mine, post), [openModeration]);
+
+  const startCommentReply = useCallback((comment: SocialComment, root: SocialComment = comment) => {
+    setEditingComment(null);
+    setReplyTarget({ root, username: comment.author.username });
+    setCommentText(root.id === comment.id ? "" : `@${comment.author.username} `);
+    setMentionQuery(null);
+    setMentionStart(null);
+    setCommentSelection(undefined);
+  }, []);
+
+  const handleCommentLikeChanged = useCallback((commentId: number, liked: boolean, likeCount: number) => {
+    const updateLike = (comment: SocialComment) => comment.id === commentId
+      ? { ...comment, liked_by_me: liked, like_count: likeCount }
+      : comment;
+    setComments((current) => current.map(updateLike));
+    setCommentReplies((current) => Object.fromEntries(
+      Object.entries(current).map(([rootId, replies]) => [
+        Number(rootId),
+        replies.map(updateLike),
+      ]),
+    ));
+  }, []);
+
+  const renderCommentRow = useCallback((item: SocialComment, root?: SocialComment) => (
+    <View style={[styles.commentRow, root && styles.replyCommentRow]}>
+      <Avatar name={item.author.full_name || item.author.username} imageUrl={item.author.avatar_url || undefined} size={34} />
+      <View style={[styles.commentBubble, { backgroundColor: colors.surface }]}>
+        <View style={styles.commentHeader}>
+          <Text style={[styles.commentAuthor, { color: colors.text }]}>{item.author.full_name || item.author.username}</Text>
+          <AnchoredMoreButton label="Comment options" size={16} color={colors.textTertiary} onPress={(anchor) => openCommentActions(item, anchor)} />
+        </View>
+        <Text style={[styles.commentBody, { color: colors.textSecondary }]}>
+          {item.body.split(/(@[A-Za-z0-9_.+-]+)/g).map((part, index) => {
+            const mention = item.mentions?.find((entry) => part.toLowerCase() === `@${entry.username}`.toLowerCase());
+            const mentionedRunnerId = mention?.user_id ?? mentionProfiles.get(part.slice(1).toLowerCase());
+            return mentionedRunnerId ? (
+              <Text
+                key={`${mentionedRunnerId}-${index}`}
+                accessibilityRole="link"
+                accessibilityLabel={`Open ${part.slice(1)}'s runner profile`}
+                onPress={() => router.push({ pathname: "/(app)/runner/[id]", params: { id: String(mentionedRunnerId) } })}
+                style={[styles.commentBodyText, { color: colors.primary, fontWeight: "700" }]}
+              >
+                {part}
+              </Text>
+            ) : <Text key={`body-${index}`} style={styles.commentBodyText}>{part}</Text>;
+          })}
+        </Text>
+        <View style={styles.commentActions}>
+          {commentPost?.comments_enabled !== false ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={`Reply to ${item.author.username}`}
+              onPress={() => startCommentReply(item, root ?? item)}
+              style={styles.commentActionButton}
+            >
+              <Text style={[styles.commentActionText, { color: colors.textSecondary }]}>Reply</Text>
+            </TouchableOpacity>
+          ) : null}
+          {item.can_edit ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Edit comment"
+              onPress={() => startEditingComment(item)}
+              style={styles.commentActionButton}
+            >
+              <Text style={[styles.commentActionText, { color: colors.textSecondary }]}>Edit</Text>
+            </TouchableOpacity>
+          ) : String(item.author.id) !== String(user?.id) && !reportedCommentIds.has(item.id) ? (
+            <AnchoredCommentReportButton colors={colors} onPress={(anchor) => reportComment(item, anchor)} />
+          ) : null}
+        </View>
+      </View>
+      <CommentLikeButton comment={item} colors={colors} onChanged={handleCommentLikeChanged} />
+    </View>
+  ), [colors, commentPost?.comments_enabled, handleCommentLikeChanged, mentionProfiles, openCommentActions, reportedCommentIds, reportComment, startCommentReply, startEditingComment, user?.id]);
 
   const renderRunner = useCallback(({ item }: { item: ConnectionUser }) => {
     const isFollowing = item.relationship === "FOLLOWING";
@@ -1126,8 +1395,8 @@ export default function SocialScreen() {
         >
           <Avatar name={item.full_name || item.username} imageUrl={item.avatar_url || undefined} size={42} />
           <View style={styles.runnerInfo}>
-            <Text style={[styles.authorName, { color: colors.text }]} numberOfLines={1}>{item.full_name || item.username}</Text>
-            <Text style={[styles.username, { color: colors.textSecondary }]} numberOfLines={1}>@{item.username}</Text>
+            <Text style={[styles.authorName, { color: colors.text }]}>{item.full_name || item.username}</Text>
+            <Text style={[styles.username, { color: colors.textSecondary }]}>@{item.username}</Text>
             {item.mutual_count ? <Text style={[styles.mutualText, { color: colors.textTertiary }]}>{item.mutual_count} mutual connections</Text> : null}
           </View>
         </TouchableOpacity>
@@ -1477,38 +1746,74 @@ export default function SocialScreen() {
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
-            renderItem={({ item }) => (
-              <View style={styles.commentRow}>
-                <Avatar name={item.author.full_name || item.author.username} imageUrl={item.author.avatar_url || undefined} size={34} />
-                <View style={[styles.commentBubble, { backgroundColor: colors.surface }]}>
-                  <View style={styles.commentHeader}>
-                    <Text style={[styles.commentAuthor, { color: colors.text }]}>{item.author.full_name || item.author.username}</Text>
-                    <AnchoredMoreButton label="Comment options" size={16} color={colors.textTertiary} onPress={(anchor) => openCommentActions(item, anchor)} />
-                    {String(item.author.id) !== String(user?.id) && !reportedCommentIds.has(item.id) ? (
-                      <AnchoredMoreButton label="Comment options" size={16} color={colors.textTertiary} onPress={(anchor) => reportComment(item, anchor)} />
-                    ) : null}
-                  </View>
-                  <View style={styles.commentBody}>
-                    {item.body.split(/(@[A-Za-z0-9_.+-]+)/g).map((part, index) => {
-                      const mention = item.mentions?.find((entry) => part.toLowerCase() === `@${entry.username}`.toLowerCase());
-                      const mentionedRunnerId = mention?.user_id ?? mentionProfiles.get(part.slice(1).toLowerCase());
-                      return mentionedRunnerId ? (
-                        <TouchableOpacity
-                          key={`${mentionedRunnerId}-${index}`}
-                          accessibilityRole="link"
-                          accessibilityLabel={`Open ${part.slice(1)}'s runner profile`}
-                          onPress={() => router.push({ pathname: "/(app)/runner/[id]", params: { id: String(mentionedRunnerId) } })}
-                        >
-                          <Text style={[styles.commentBodyText, { color: colors.primary, fontWeight: "700" }]}>{part}</Text>
+            renderItem={({ item }) => {
+              const expanded = expandedCommentIds.has(item.id);
+              const replies = commentReplies[item.id] ?? [];
+              const replyCount = item.reply_count;
+              return (
+                <View style={styles.commentThread}>
+                  {renderCommentRow(item)}
+                  {replyCount > 0 || expanded ? (
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded }}
+                      onPress={() => {
+                        if (expanded) {
+                          setExpandedCommentIds((current) => {
+                            const next = new Set(current);
+                            next.delete(item.id);
+                            return next;
+                          });
+                        } else {
+                          setExpandedCommentIds((current) => new Set(current).add(item.id));
+                          if (commentReplies[item.id] === undefined) void loadCommentReplies(item.id);
+                        }
+                      }}
+                      style={styles.replyToggle}
+                    >
+                      <Text style={[styles.commentActionText, { color: colors.primary }]}>
+                        {expanded ? "Hide replies" : `View ${replyCount} ${replyCount === 1 ? "reply" : "replies"}`}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {expanded ? (
+                    <View>
+                      {replies.map((reply) => (
+                        <View key={reply.id}>{renderCommentRow(reply, item)}</View>
+                      ))}
+                      {loadingReplyIds.has(item.id) ? (
+                        <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
+                      ) : null}
+                      {replyErrors[item.id] ? (
+                        <TouchableOpacity onPress={() => void loadCommentReplies(item.id, replyErrorCursors[item.id])} style={styles.replyToggle}>
+                          <Text style={[styles.commentActionText, { color: "#E5484D" }]}>
+                            {replyErrors[item.id]} Tap to retry.
+                          </Text>
                         </TouchableOpacity>
-                      ) : <Text key={`body-${index}`} style={[styles.commentBodyText, { color: colors.textSecondary }]}>{part}</Text>;
-                    })}
-                  </View>
+                      ) : null}
+                      {replyNextCursors[item.id] ? (
+                        <TouchableOpacity
+                          disabled={loadingReplyIds.has(item.id)}
+                          onPress={() => void loadCommentReplies(item.id, replyNextCursors[item.id])}
+                          style={styles.replyToggle}
+                        >
+                          <Text style={[styles.commentActionText, { color: colors.primary }]}>View more replies</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </View>
-              </View>
-            )}
+              );
+            }}
             ListEmptyComponent={!commentsLoading ? (
               <Text style={[styles.emptyCopy, { color: colors.textSecondary }]}>No comments yet. Start the conversation.</Text>
+            ) : null}
+            ListFooterComponent={commentsLoadingMore ? (
+              <ActivityIndicator size="small" color={colors.primary} style={styles.replyLoader} />
+            ) : commentsNextCursor ? (
+              <TouchableOpacity onPress={() => void loadMoreComments()} style={styles.replyToggle}>
+                <Text style={[styles.commentActionText, { color: colors.primary }]}>Load more comments</Text>
+              </TouchableOpacity>
             ) : null}
           />
           {mentionQuery !== null && mentionQuery.length > 0 ? (
@@ -1531,26 +1836,61 @@ export default function SocialScreen() {
               )) : <Text style={[styles.mentionEmpty, { color: colors.textSecondary }]}>No runners found.</Text>}
             </View>
           ) : null}
+          {editingComment ? (
+            <View style={[styles.replyingContext, { borderTopColor: colors.border }]}>
+              <Text style={[styles.replyingText, { color: colors.textSecondary }]}>Editing your comment</Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Cancel comment edit"
+                onPress={() => {
+                  setEditingComment(null);
+                  setCommentText("");
+                  setMentionQuery(null);
+                  setMentionStart(null);
+                  setMentionResults([]);
+                  setCommentSelection(undefined);
+                }}
+              >
+                <Feather name="x-circle" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          ) : replyTarget ? (
+            <View style={[styles.replyingContext, { borderTopColor: colors.border }]}>
+              <Text style={[styles.replyingText, { color: colors.textSecondary }]}>Replying to @{replyTarget.username}</Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Cancel reply"
+                onPress={() => setReplyTarget(null)}
+              >
+                <Feather name="x-circle" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          ) : null}
           <View style={[styles.commentComposer, { borderTopColor: colors.border, paddingBottom: 8 }]}>
             <TextInput
               value={commentText}
               onChangeText={handleCommentChange}
               onSelectionChange={(event) => setCommentSelection(event.nativeEvent.selection)}
               selection={commentSelection}
-              placeholder="Write a comment..."
+              placeholder={editingComment
+                ? "Edit your comment..."
+                : commentPost?.comments_enabled === false
+                ? "Comments are turned off for this post."
+                : replyTarget ? "Write a reply..." : "Write a comment..."}
               placeholderTextColor={colors.textTertiary}
               style={[styles.commentInput, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
-              maxLength={2000}
+              maxLength={2200}
               multiline
+              editable={editingComment !== null || commentPost?.comments_enabled !== false}
             />
             <TouchableOpacity
               accessibilityRole="button"
-              accessibilityLabel="Send comment"
-              disabled={!commentText.trim() || sendingComment}
+              accessibilityLabel={editingComment ? "Save comment" : replyTarget ? "Send reply" : "Send comment"}
+              disabled={!commentText.trim() || sendingComment || (commentPost?.comments_enabled === false && editingComment === null)}
               onPress={() => void sendComment()}
-              style={[styles.sendButton, { backgroundColor: colors.primary, opacity: !commentText.trim() || sendingComment ? 0.55 : 1 }]}
+              style={[styles.sendButton, { backgroundColor: colors.primary, opacity: !commentText.trim() || sendingComment || (commentPost?.comments_enabled === false && editingComment === null) ? 0.55 : 1 }]}
             >
-              {sendingComment ? <ActivityIndicator size="small" color={colors.primaryText} /> : <Feather name="send" size={17} color={colors.primaryText} />}
+              {sendingComment ? <ActivityIndicator size="small" color={colors.primaryText} /> : <Feather name={editingComment ? "check" : "send"} size={17} color={colors.primaryText} />}
             </TouchableOpacity>
           </View>
           </KeyboardAvoidingView>
@@ -1943,8 +2283,8 @@ const styles = StyleSheet.create({
   feedHeader: { minHeight: 66, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 },
   feedTitle: { fontSize: 28, lineHeight: 34, fontWeight: "800" },
   findButton: { width: 44, height: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  authorName: { fontSize: 13, fontWeight: "700" },
-  username: { fontSize: 10, marginTop: 1 },
+  authorName: { flexShrink: 1, minWidth: 0, fontSize: 13, fontWeight: "700" },
+  username: { flexShrink: 1, minWidth: 0, fontSize: 10, marginTop: 1 },
   actionLinkText: { fontSize: 10, fontWeight: "500" },
   emptyState: { flex: 1, minHeight: 310, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 },
   emptyTitle: { fontSize: 17, fontWeight: "700", marginTop: 14, textAlign: "center" },
@@ -1984,12 +2324,21 @@ const styles = StyleSheet.create({
   followButtonText: { fontSize: 12, fontWeight: "700" },
   commentList: { padding: 16, flexGrow: 1 },
   commentsList: { flex: 1 },
-  commentRow: { flexDirection: "row", alignItems: "flex-start", gap: 9, marginBottom: 12 },
-  commentBubble: { flex: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9 },
-  commentHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  commentAuthor: { fontSize: 12, fontWeight: "700" },
-  commentBody: { flexDirection: "row", flexWrap: "wrap", marginTop: 3 },
+  commentThread: { width: "100%" },
+  commentRow: { width: "100%", flexDirection: "row", alignItems: "flex-start", gap: 9, marginBottom: 12 },
+  replyCommentRow: { width: "auto", marginLeft: 40 },
+  commentBubble: { flex: 1, flexShrink: 1, minWidth: 0, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9 },
+  commentHeader: { minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  commentAuthor: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, fontWeight: "700" },
+  commentBody: { flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 18, marginTop: 3 },
   commentBodyText: { fontSize: 13, lineHeight: 18 },
+  commentActions: { flexDirection: "row", alignItems: "center", gap: 14, marginTop: 4 },
+  commentActionButton: { minHeight: 24, justifyContent: "center", paddingHorizontal: 2 },
+  commentActionText: { fontSize: 12, fontWeight: "600" },
+  replyToggle: { alignSelf: "flex-start", marginLeft: 46, paddingVertical: 4 },
+  replyLoader: { alignSelf: "flex-start", marginVertical: 8, marginLeft: 46 },
+  replyingContext: { minHeight: 36, paddingHorizontal: 16, paddingTop: 8, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderTopWidth: StyleSheet.hairlineWidth },
+  replyingText: { flexShrink: 1, fontSize: 12 },
   commentComposer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingTop: 10, flexDirection: "row", alignItems: "flex-end", gap: 8 },
   mentionSuggestions: { marginHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, overflow: "hidden", maxHeight: 220 },
   mentionLoader: { padding: 14 },

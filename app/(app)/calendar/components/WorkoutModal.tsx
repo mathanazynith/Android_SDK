@@ -744,8 +744,8 @@ export default function WorkoutModal({
                   <Ionicons name={pageIcon.name} size={28} color={pageIcon.color} />
                 </View>
                 <View style={styles.titleBlock}>
-                  <Text style={[styles.title, compactPage && styles.pageTitleCompact, { color: colors.text }]} numberOfLines={1}>{activeWorkout.title}</Text>
-                  <Text style={[styles.type, { color: colors.primary }]} numberOfLines={1}>{activeWorkout.workoutType}</Text>
+                  <Text style={[styles.title, compactPage && styles.pageTitleCompact, { color: colors.text }]}>{activeWorkout.title}</Text>
+                  <Text style={[styles.type, { color: colors.primary }]}>{activeWorkout.workoutType}</Text>
                 </View>
                 <TouchableOpacity
                   onPress={onClose}
@@ -1130,7 +1130,7 @@ const styles = StyleSheet.create({
   scrollContent: { padding: 22, paddingBottom: 26 },
   caption: { fontSize: 12, fontWeight: '700', marginBottom: 8, textTransform: 'uppercase' },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  titleBlock: { flex: 1 },
+  titleBlock: { flex: 1, flexShrink: 1, minWidth: 0 },
   title: { fontSize: 28, fontWeight: '700', lineHeight: 34 },
   type: { fontSize: 14, fontWeight: '600', marginTop: 4 },
   closeButton: {

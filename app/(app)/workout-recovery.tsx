@@ -162,7 +162,7 @@ export default function WorkoutRecoveryScreen() {
   return <SafeAreaView style={styles.page}>
     <ScrollView contentContainerStyle={styles.content} bounces={false} showsVerticalScrollIndicator={false}>
       <Text style={styles.title}>Unfinished workout</Text>
-      <Text style={styles.description} numberOfLines={1}>
+      <Text style={styles.description}>
         {distance.toFixed(2)} km  ·  {formatDuration(elapsed)}  ·  {recovery.journal.points.length} GPS points
       </Text>
       <Pressable style={[styles.primary, busy && styles.disabled]} onPress={() => void finishAction('save')} disabled={busy}><Text style={styles.primaryText}>{busy ? 'Working…' : 'Restore and Save Workout'}</Text></Pressable>

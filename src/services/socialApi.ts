@@ -165,6 +165,7 @@ export interface SocialComment {
   reply_count: number;
   liked_by_me: boolean;
   can_delete: boolean;
+  can_edit: boolean;
   created_at: string;
 }
 
@@ -293,11 +294,26 @@ export const socialAPI = {
     api.post<ApiEnvelope<{ liked: boolean; like_count: number }>>(`/social/posts/${postId}/like/`),
   unlikePost: (postId: number) =>
     api.delete<ApiEnvelope<{ liked: boolean; like_count: number }>>(`/social/posts/${postId}/like/`),
-  getComments: (postId: number) =>
-    api.get<ApiEnvelope<Page<SocialComment>>>(`/social/posts/${postId}/comments/`),
-  addComment: (postId: number, body: string) =>
+  likeComment: (commentId: number) =>
+    api.post<ApiEnvelope<{ liked: boolean; like_count: number }>>(`/social/comments/${commentId}/like/`),
+  unlikeComment: (commentId: number) =>
+    api.delete<ApiEnvelope<{ liked: boolean; like_count: number }>>(`/social/comments/${commentId}/like/`),
+  getComments: (postId: number, cursor?: string | null) =>
+    api.get<ApiEnvelope<Page<SocialComment>>>(`/social/posts/${postId}/comments/`, {
+      params: { limit: 20, ...(cursor ? { cursor } : {}) },
+    }),
+  getCommentReplies: (commentId: number, cursor?: string | null) =>
+    api.get<ApiEnvelope<Page<SocialComment>>>(`/social/comments/${commentId}/replies/`, {
+      params: { limit: 20, ...(cursor ? { cursor } : {}) },
+    }),
+  addComment: (postId: number, body: string, parentId?: number | null) =>
     api.post<ApiEnvelope<SocialComment & { comment_count: number }>>(
       `/social/posts/${postId}/comments/`,
+      { body, ...(parentId == null ? {} : { parent_id: parentId }) },
+    ),
+  updateComment: (commentId: number, body: string) =>
+    api.patch<ApiEnvelope<SocialComment>>(
+      `/social/comments/${commentId}/`,
       { body },
     ),
   deleteComment: (postId: number, commentId: number) =>

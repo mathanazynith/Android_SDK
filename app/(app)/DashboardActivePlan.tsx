@@ -689,7 +689,7 @@ export default function DashboardActivePlan({
                 ACTIVE TRAINING PLAN
               </DashboardText>
             </View>
-            <DashboardText style={[styles.planName, { color: colors.text }]} numberOfLines={1}>
+            <DashboardText style={[styles.planName, { color: colors.text }]}>
               {planName}
             </DashboardText>
           </View>
@@ -1020,6 +1020,7 @@ const styles = StyleSheet.create({
   },
   planTitleGroup: {
     flex: 1,
+    minWidth: 0,
     gap: 3,
   },
   planBadgeRow: {
