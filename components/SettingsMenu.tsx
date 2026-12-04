@@ -2,6 +2,7 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import * as Location from 'expo-location';
+import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type DashboardLaunchOrigin } from './navigation/dashboardLaunchTransition';
 import {
@@ -23,6 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from './Avatar';
 import { useActiveRun } from '../contexts/ActiveRunContext';
 import { usePauseSettings } from '../contexts/PauseSettingsContext';
+import { useQuestionnaire } from '../contexts/QuestionnaireContext';
 import { useTheme, type ThemePreference } from '../contexts/ThemeContext';
 import type { BackgroundLocationSessionState } from '../src/services/backgroundLocationTask';
 import { getBackendErrorMessage } from '../service/api';
@@ -43,19 +45,22 @@ import { CustomSlider } from './CustomSlider';
 import { useResponsive } from '../utils/responsive';
 import { openLegalPage } from '../src/utils/legalLinks';
 import ENV from '../env';
+import { garminAPI, type GarminConnectionStatus } from '../src/services/garminApi';
+import { storage } from '../service/storage';
 
 interface SettingsMenuProps {
   visible: boolean;
   onClose: () => void;
   onSelect: (option: string) => void;
   hasPassword: boolean | null;
-  initialPage?: 'home' | 'privacy';
+  initialPage?: 'home' | 'privacy' | 'garmin';
   onInitialPageApplied?: () => void;
   launchOrigin?: DashboardLaunchOrigin;
   onDismiss?: () => void;
 }
 
-type SettingsPage = 'home' | 'pause' | 'appearance' | 'privacy' | 'safety' | 'requests' | 'blocked' | 'followers' | 'following' | 'zones';
+type SettingsPage = 'home' | 'pause' | 'appearance' | 'privacy' | 'garmin' | 'safety' | 'requests' | 'blocked' | 'followers' | 'following' | 'zones';
+const GARMIN_CALENDAR_SYNC_KEY = 'garmin_calendar_sync_enabled';
 const DEFAULT_ZONE_RADIUS_M = 200;
 const MIN_ZONE_RADIUS_M = 200;
 const MAX_ZONE_RADIUS_M = 1600;
@@ -98,6 +103,7 @@ export default function SettingsMenu({
 }: SettingsMenuProps) {
   const { colors, isDark, preference, setPreference } = useTheme();
   const activeRun = useActiveRun();
+  const { fetchWorkoutPlan } = useQuestionnaire();
   const [navigateToRunAfterDismiss, setNavigateToRunAfterDismiss] = useState(false);
   const [runToNavigateTo, setRunToNavigateTo] = useState<BackgroundLocationSessionState | null>(null);
   const {
@@ -110,6 +116,12 @@ export default function SettingsMenu({
   const { spacing, fontSize } = useResponsive();
   const insets = useSafeAreaInsets();
   const [page, setPage] = useState<SettingsPage>('home');
+  const [garminStatus, setGarminStatus] = useState<GarminConnectionStatus | null>(null);
+  const [garminLoading, setGarminLoading] = useState(false);
+  const [garminConnecting, setGarminConnecting] = useState(false);
+  const [garminCalendarSync, setGarminCalendarSync] = useState(false);
+  const [garminSyncSaving, setGarminSyncSaving] = useState(false);
+  const [garminError, setGarminError] = useState<string | null>(null);
   const [privacyLoading, setPrivacyLoading] = useState(false);
   const [privacySaving, setPrivacySaving] = useState(false);
   const [privateAccount, setPrivateAccount] = useState(false);
@@ -628,6 +640,96 @@ export default function SettingsMenu({
         : audience === 'NONE' ? "Don't share"
           : 'Followers'
   );
+
+  const refreshGarminStatus = useCallback(async () => {
+    setGarminLoading(true);
+    setGarminError(null);
+    try {
+      const [statusResponse, calendarPreference] = await Promise.all([
+        garminAPI.getStatus(),
+        storage.getItem(GARMIN_CALENDAR_SYNC_KEY),
+      ]);
+      setGarminStatus(statusResponse.data.data);
+      setGarminCalendarSync(calendarPreference === 'true');
+    } catch (error) {
+      setGarminError(getBackendErrorMessage(error, 'Unable to check Garmin connection.'));
+    } finally {
+      setGarminLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!visible || page !== 'garmin') return;
+    void refreshGarminStatus();
+  }, [visible, page, refreshGarminStatus]);
+
+  const connectGarmin = useCallback(async () => {
+    setGarminConnecting(true);
+    setGarminError(null);
+    try {
+      const response = await garminAPI.startConnect();
+      const redirectUrl = 'garmin://zyrun';
+      const result = await WebBrowser.openAuthSessionAsync(response.data.data.authorization_url, redirectUrl);
+      // Android's SDK 57 auth-session polyfill can resolve as "dismiss" when
+      // the app resumes, even when the deep-link redirect won the OAuth flow.
+      // Always ask the backend for the source of truth after returning.
+      await refreshGarminStatus();
+      if (result.type === 'success' && result.url.includes('garmin=error')) {
+        setGarminError('Garmin authorization was not completed. Please try again.');
+      }
+    } catch (error) {
+      setGarminError(getBackendErrorMessage(error, 'Unable to start Garmin Connect.'));
+    } finally {
+      setGarminConnecting(false);
+    }
+  }, [refreshGarminStatus]);
+
+  const toggleGarminCalendarSync = useCallback(async (enabled: boolean) => {
+    if (!garminStatus?.connected) return;
+    setGarminSyncSaving(true);
+    setGarminError(null);
+    try {
+      if (enabled) {
+        const plan = await fetchWorkoutPlan(true);
+        if (!plan?.id) {
+          setGarminError('Create an active training plan before sending workouts to Garmin.');
+          return;
+        }
+        await garminAPI.syncTrainingPlan(plan.id);
+      }
+      await storage.setItem(GARMIN_CALENDAR_SYNC_KEY, enabled ? 'true' : 'false');
+      setGarminCalendarSync(enabled);
+    } catch (error) {
+      setGarminError(getBackendErrorMessage(error, 'Unable to update Garmin calendar sync.'));
+    } finally {
+      setGarminSyncSaving(false);
+    }
+  }, [fetchWorkoutPlan, garminStatus?.connected]);
+
+  const disconnectGarmin = useCallback(() => {
+    Alert.alert('Disconnect Garmin Connect?', 'Garmin activities will no longer be imported, and planned workouts will stop syncing.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Disconnect',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            setGarminLoading(true);
+            try {
+              await garminAPI.disconnect();
+              await storage.setItem(GARMIN_CALENDAR_SYNC_KEY, 'false');
+              setGarminCalendarSync(false);
+              await refreshGarminStatus();
+            } catch (error) {
+              setGarminError(getBackendErrorMessage(error, 'Unable to disconnect Garmin Connect.'));
+            } finally {
+              setGarminLoading(false);
+            }
+          })();
+        },
+      },
+    ]);
+  }, [refreshGarminStatus]);
   const openPrivacySettings = () => {
     setPrivacyLoading(true);
     setPage('privacy');
@@ -672,6 +774,7 @@ export default function SettingsMenu({
     pause: 'Pause Mode',
     appearance: 'Appearance',
     privacy: 'Privacy & Sharing',
+    garmin: 'Garmin Connect',
     safety: 'Safety Center',
     requests: 'Follow requests',
     blocked: 'Blocked accounts',
@@ -946,6 +1049,17 @@ export default function SettingsMenu({
                   })}
                 </View>
 
+                <Text style={[styles.androidSectionTitle, styles.androidSectionSpaced, { color: colors.textTertiary }]}>CONNECTED APPS</Text>
+                <View style={[styles.optionGroup, { backgroundColor: isDark ? colors.surfaceRaised : '#F3F4F4', borderColor: 'transparent' }]}>
+                  {renderAndroidRow({
+                    label: 'Garmin Connect',
+                    icon: 'watch',
+                    iconSet: 'material',
+                    summary: garminStatus?.connected ? 'Connected' : undefined,
+                    onPress: () => setPage('garmin'),
+                  })}
+                </View>
+
                 <Text style={[styles.androidSectionTitle, styles.androidSectionSpaced, { color: colors.textTertiary }]}>PREFERENCES</Text>
                 <View style={[styles.optionGroup, { backgroundColor: isDark ? colors.surfaceRaised : '#F3F4F4', borderColor: 'transparent' }]}>
                   {renderAndroidRow({
@@ -1004,6 +1118,66 @@ export default function SettingsMenu({
                   </TouchableOpacity>
                 </View>
               </>
+            ) : page === 'garmin' ? (
+              <View style={{ gap: 16 }}>
+                <View style={[styles.optionGroup, { backgroundColor: isDark ? colors.surfaceRaised : '#F3F4F4', borderColor: colors.border, padding: 16 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: colors.primary + '1A', alignItems: 'center', justifyContent: 'center' }}>
+                      <MaterialCommunityIcons name="watch" size={24} color={colors.primary} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>Garmin Connect</Text>
+                      <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 3 }}>
+                        {garminLoading ? 'Checking connection…' : garminStatus?.connected ? 'Connected to your Garmin account' : 'Not connected'}
+                      </Text>
+                    </View>
+                    {garminLoading ? <ActivityIndicator color={colors.primary} /> : (
+                      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: garminStatus?.connected ? '#22C55E' : colors.textTertiary }} />
+                    )}
+                  </View>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    disabled={garminConnecting || garminLoading}
+                    onPress={() => garminStatus?.connected ? disconnectGarmin() : void connectGarmin()}
+                    style={{ minHeight: 48, marginTop: 18, borderRadius: 14, backgroundColor: garminStatus?.connected ? colors.surface : colors.primary, borderWidth: garminStatus?.connected ? 1 : 0, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: garminConnecting || garminLoading ? 0.65 : 1 }}
+                  >
+                    {garminConnecting ? <ActivityIndicator color={colors.primaryText} /> : null}
+                    <Text style={{ color: garminStatus?.connected ? colors.text : colors.primaryText, fontSize: 14, fontWeight: '700' }}>
+                      {garminConnecting ? 'Connecting…' : garminStatus?.connected ? 'Disconnect Garmin' : 'Connect Garmin Connect'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {garminError ? <Text accessibilityRole="alert" style={{ color: '#D14343', fontSize: 13, lineHeight: 19 }}>{garminError}</Text> : null}
+
+                <Text style={[styles.androidSectionTitle, { color: colors.textTertiary }]}>SYNC OPTIONS</Text>
+                <View style={[styles.optionGroup, { backgroundColor: isDark ? colors.surfaceRaised : '#F3F4F4', borderColor: 'transparent' }]}>
+                  <View style={[styles.androidCheckboxRow, { borderBottomColor: colors.border, opacity: garminStatus?.connected ? 1 : 0.55 }]}>
+                    <View style={styles.androidCheckboxCopy}>
+                      <Text style={[styles.androidOptionLabel, { color: colors.text, fontSize: fontSize(15, 14, 16) }]}>Training plan to Garmin calendar</Text>
+                      <Text style={[styles.androidOptionHint, { color: colors.textSecondary }]}>Send your current plan’s scheduled workouts to Garmin Connect.</Text>
+                    </View>
+                    {garminSyncSaving ? <ActivityIndicator color={colors.primary} /> : (
+                      <Switch
+                        value={garminCalendarSync}
+                        onValueChange={(value) => void toggleGarminCalendarSync(value)}
+                        disabled={!garminStatus?.connected || garminSyncSaving}
+                        trackColor={{ false: colors.border, true: colors.primary }}
+                      />
+                    )}
+                  </View>
+                  <View style={[styles.androidCheckboxRow, { borderBottomWidth: 0, opacity: garminStatus?.connected ? 1 : 0.55 }]}>
+                    <View style={styles.androidCheckboxCopy}>
+                      <Text style={[styles.androidOptionLabel, { color: colors.text, fontSize: fontSize(15, 14, 16) }]}>Save Garmin activities in ZyRun</Text>
+                      <Text style={[styles.androidOptionHint, { color: colors.textSecondary }]}>Activities are imported automatically while Garmin is connected.</Text>
+                    </View>
+                    <Switch value={!!garminStatus?.connected} disabled trackColor={{ false: colors.border, true: colors.primary }} />
+                  </View>
+                </View>
+                <Text style={[styles.androidSettingsNote, { color: colors.textTertiary, marginTop: 0 }]}>
+                  Activity importing is controlled by the Garmin connection on the server. The current Garmin API does not provide a separate import toggle.
+                </Text>
+              </View>
             ) : page === 'pause' ? (
               <>
                 <Text style={[styles.androidSectionTitle, { color: colors.textTertiary }]}>PAUSE MODE</Text>
