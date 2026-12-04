@@ -88,6 +88,7 @@ const COMMENT_NOTIFICATION_TYPES = new Set([
   'COMMENT_ON_POST',
   'COMMENTED_ON_POST',
   'POST_COMMENTED',
+  'COMMENT_REPLIED',
 ]);
 
 const LIKE_NOTIFICATION_TYPES = new Set([
@@ -99,21 +100,28 @@ const LIKE_NOTIFICATION_TYPES = new Set([
   'LIKE_ON_POST',
 ]);
 
+const COMMENT_LIKE_NOTIFICATION_TYPES = new Set(['COMMENT_LIKED']);
+
 const MENTION_NOTIFICATION_TYPES = new Set([
   'MENTION',
   'MENTIONED',
   'POST_MENTION',
   'COMMENT_MENTION',
+  'COMMENT_MENTIONED',
 ]);
+
+const SHARE_NOTIFICATION_TYPES = new Set(['POST_SHARED']);
 
 const getSocialNotificationKind = (
   type: string,
   data: Record<string, unknown>,
-): 'follow' | 'comment' | 'like' | 'mention' | null => {
+): 'follow' | 'comment' | 'comment_like' | 'like' | 'mention' | 'share' | null => {
   if (FOLLOW_NOTIFICATION_TYPES.has(type)) return 'follow';
   if (COMMENT_NOTIFICATION_TYPES.has(type)) return 'comment';
+  if (COMMENT_LIKE_NOTIFICATION_TYPES.has(type)) return 'comment_like';
   if (LIKE_NOTIFICATION_TYPES.has(type)) return 'like';
   if (MENTION_NOTIFICATION_TYPES.has(type)) return 'mention';
+  if (SHARE_NOTIFICATION_TYPES.has(type)) return 'share';
 
   const message = [type, data.title, data.body, data.message]
     .filter((value): value is string => typeof value === 'string')
@@ -158,7 +166,13 @@ export const getNotificationDestination = (
     return userId === null ? null : `/(app)/runner/${userId}`;
   }
 
-  if (socialKind === 'comment' || socialKind === 'like' || socialKind === 'mention') {
+  if (
+    socialKind === 'comment'
+    || socialKind === 'comment_like'
+    || socialKind === 'like'
+    || socialKind === 'mention'
+    || socialKind === 'share'
+  ) {
     const postId = getIdFromPayload(data, [
       'post_id',
       'postId',
@@ -177,11 +191,22 @@ export const getNotificationDestination = (
       'target_comment_id',
       'targetCommentId',
     ]);
-    const target = socialKind === 'comment' || (socialKind === 'mention' && commentId !== null)
+    const parentCommentId = getIdFromPayload(data, [
+      'parent_id',
+      'parentId',
+      'parent_comment_id',
+      'parentCommentId',
+    ]);
+    const target = socialKind === 'comment'
+      || socialKind === 'comment_like'
+      || (socialKind === 'mention' && commentId !== null)
       ? 'comments'
       : 'feed';
     const commentParam = commentId === null ? '' : `&notificationCommentId=${commentId}`;
-    return `/(app)/social?notificationPostId=${postId}&notificationTarget=${target}${commentParam}`;
+    const parentCommentParam = parentCommentId === null
+      ? ''
+      : `&notificationParentCommentId=${parentCommentId}`;
+    return `/(app)/social?notificationPostId=${postId}&notificationTarget=${target}${commentParam}${parentCommentParam}`;
   }
 
   switch (type) {

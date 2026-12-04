@@ -38,6 +38,38 @@ describe('getNotificationDestination', () => {
       .toBe('/(app)/social?notificationPostId=51&notificationTarget=feed');
   });
 
+  it('opens the comment thread for comment-like notifications', () => {
+    expect(getNotificationDestination('COMMENT_LIKED', {
+      post_id: 52,
+      comment_id: 503,
+    })).toBe('/(app)/social?notificationPostId=52&notificationTarget=comments&notificationCommentId=503');
+  });
+
+  it('opens shared posts in the feed', () => {
+    expect(getNotificationDestination('POST_SHARED', {
+      post_id: 54,
+      route: 'post',
+    })).toBe('/(app)/social?notificationPostId=54&notificationTarget=feed');
+  });
+
+  it.each(['COMMENT_REPLIED', 'COMMENT_MENTIONED'])(
+    'routes backend %s notifications without relying on message text',
+    (type) => {
+      expect(getNotificationDestination(type, {
+        post_id: 55,
+        comment_id: 504,
+      })).toBe('/(app)/social?notificationPostId=55&notificationTarget=comments&notificationCommentId=504');
+    },
+  );
+
+  it('passes the parent comment ID for reply notifications', () => {
+    expect(getNotificationDestination('COMMENT_REPLIED', {
+      post_id: 56,
+      comment_id: 505,
+      parent_id: 504,
+    })).toBe('/(app)/social?notificationPostId=56&notificationTarget=comments&notificationCommentId=505&notificationParentCommentId=504');
+  });
+
   it('opens the mention comment when a comment ID is provided', () => {
     expect(getNotificationDestination('MENTION', {
       post_id: 52,

@@ -1222,7 +1222,8 @@ const getPaginationSource = (payload: unknown): Record<string, unknown> => {
     : null;
   return nestedData && (
     'has_more' in nestedData || 'hasMore' in nestedData || 'next_cursor' in nestedData
-    || 'nextCursor' in nestedData || 'last_id' in nestedData
+    || 'nextCursor' in nestedData || 'last_id' in nestedData || 'next' in nestedData
+    || 'total_count' in nestedData || 'total' in nestedData || 'count' in nestedData
   ) ? nestedData : source;
 };
 
@@ -1239,22 +1240,34 @@ export const normalizeHistoryPage = async (
 ): Promise<ActivityHistoryPage> => {
   const source = getPaginationSource(payload);
   const rawActivities = extractActivities(payload);
-  const explicitNextCursor = toCursor(source.next_cursor ?? source.nextCursor ?? source.last_id);
+  const hasNextPageField = Object.prototype.hasOwnProperty.call(source, 'next');
+  const explicitNextCursor = toCursor(source.next_cursor ?? source.nextCursor ?? source.last_id ?? source.next);
   const hasMoreValue = source.has_more ?? source.hasMore;
-  const rawTotalCount = Number(source.total_count ?? source.total ?? source.count ?? rawActivities.length);
-  const totalCount = Number.isFinite(rawTotalCount) && rawTotalCount >= 0 ? rawTotalCount : rawActivities.length;
+  const rawTotalCount = source.total_count ?? source.total ?? source.count;
+  const parsedTotalCount = rawTotalCount == null ? Number.NaN : Number(rawTotalCount);
+  const totalCount = Number.isFinite(parsedTotalCount) && parsedTotalCount >= 0
+    ? parsedTotalCount
+    : null;
   const isUnpaginatedResponse = rawActivities.length > limit && explicitNextCursor === null;
   const cursorIndex = cursorSent && isUnpaginatedResponse
     ? rawActivities.findIndex((activity) => String(activity.id) === cursorSent)
     : -1;
   const pageStart = cursorIndex >= 0 ? cursorIndex + 1 : 0;
   const rawSlice = rawActivities.slice(pageStart, pageStart + limit);
-  const normalized = await Promise.all(rawSlice.map(normalizeActivity).map(applySdkDistance));
+  const normalized = (await Promise.all(rawSlice.map(async (activity) => {
+    try {
+      return await applySdkDistance(normalizeActivity(activity));
+    } catch (error) {
+      console.warn('[ActivityHistory] Skipping an invalid history row.', error);
+      return null;
+    }
+  }))).filter((activity): activity is BackendActivity => activity !== null);
   const activities = deduplicateActivitiesById(normalized.filter((activity) => {
-    const activityType = String(activity.activity_type).toUpperCase();
+    const activityType = String(activity.activity_type).trim().toUpperCase();
     const hasDistance = Number(activity.distance) > 0;
-    const hasTime = Number(activity.moving_time || activity.elapsed_time) > 0;
-    const isCompleted = !activity.processing_status || activity.processing_status === 'COMPLETED';
+    const hasTime = Number(activity.moving_time) > 0 || Number(activity.elapsed_time) > 0;
+    const processingStatus = String(activity.processing_status ?? '').trim().toUpperCase();
+    const isCompleted = activity.is_processed === true || !processingStatus || processingStatus === 'COMPLETED';
     return (
       (activityType === 'RUN' || activityType === 'WALK') &&
       isCompleted &&
@@ -1265,14 +1278,19 @@ export const normalizeHistoryPage = async (
   const responseLimit = Number.isFinite(parsedResponseLimit) && parsedResponseLimit > 0
     ? parsedResponseLimit
     : limit;
-  const fallbackCursor = toCursor(rawSlice.at(-1)?.id);
+  const lastRawActivity = rawSlice.at(-1);
+  const fallbackCursor = toCursor(lastRawActivity?.id ?? lastRawActivity?.activity_id);
   const rawPageHasMore = isUnpaginatedResponse
     ? pageStart + rawSlice.length < rawActivities.length && fallbackCursor !== null
     : rawActivities.length >= responseLimit && fallbackCursor !== null;
   const hasMore = typeof hasMoreValue === 'boolean'
     ? hasMoreValue || rawPageHasMore
-    : rawPageHasMore;
-  const nextCursor = explicitNextCursor ?? fallbackCursor;
+    : hasNextPageField
+      ? source.next !== null && source.next !== undefined
+      : rawPageHasMore;
+  const nextCursor = hasNextPageField
+    ? toCursor(source.next)
+    : explicitNextCursor ?? fallbackCursor;
 
   if (__DEV__) {
     if (hasMoreValue === false && rawPageHasMore) {
@@ -1340,13 +1358,23 @@ const toCachedActivity = (activity: BackendActivity): BackendActivity => ({
 export const activityAPI = {
   async listPage(cursor: string | null = null, limit = 10): Promise<ActivityHistoryPage> {
     const historyCacheKey = cursor === null ? await getActivityHistoryCacheKey() : null;
+    const nextPageQuery = cursor?.includes('?') ? cursor.slice(cursor.indexOf('?') + 1) : null;
+    let nextPageParams: Record<string, string> | null = null;
+    if (nextPageQuery) {
+      nextPageParams = {};
+      new URLSearchParams(nextPageQuery).forEach((value, key) => {
+        nextPageParams![key] = value;
+      });
+    }
     const response = await api.get(ACTIVITY_HISTORY_PATH, {
-      params: {
-        limit,
-        ...(cursor ? { cursor, last_id: cursor } : {}),
-        // Route geometry is fetched only for an individual activity, never in the list payload.
-        fields: ACTIVITY_HISTORY_FIELDS,
-      },
+      params: nextPageParams
+        ? { ...nextPageParams, fields: ACTIVITY_HISTORY_FIELDS }
+        : {
+            limit,
+            ...(cursor ? { cursor, last_id: cursor } : {}),
+            // Route geometry is fetched only for an individual activity, never in the list payload.
+            fields: ACTIVITY_HISTORY_FIELDS,
+          },
     });
     if (__DEV__ && cursor === null) {
       const rawSource = getPaginationSource(response.data);
@@ -1381,14 +1409,34 @@ export const activityAPI = {
           : null;
       }
       const parsed = JSON.parse(cached) as ActivityHistoryPage;
-      return Array.isArray(parsed.activities)
-        ? mergeRecentSavedActivities(
-          { ...parsed, activities: deduplicateActivitiesById(parsed.activities) },
-          recent,
-        )
+      if (!Array.isArray(parsed.activities)) return null;
+      const parsedCacheCount = parsed.totalCount == null ? Number.NaN : Number(parsed.totalCount);
+      const cachedCount = Number.isFinite(parsedCacheCount) && parsedCacheCount >= 0
+        ? parsedCacheCount
         : null;
+      const cachedPage = parsed.hasMore && cachedCount !== null && cachedCount <= parsed.activities.length
+        ? { ...parsed, totalCount: null }
+        : { ...parsed, totalCount: cachedCount };
+      return mergeRecentSavedActivities(
+        { ...cachedPage, activities: deduplicateActivitiesById(cachedPage.activities) },
+        recent,
+      );
     } catch {
       return null;
+    }
+  },
+
+  async cacheHistorySnapshot(activities: BackendActivity[], totalCount: number): Promise<void> {
+    try {
+      const historyCacheKey = await getActivityHistoryCacheKey();
+      await storage.setItem(historyCacheKey, JSON.stringify({
+        activities: deduplicateActivitiesById(activities).map(toCachedActivity),
+        hasMore: false,
+        nextCursor: null,
+        totalCount,
+      } satisfies ActivityHistoryPage));
+    } catch (error) {
+      console.warn('[ActivityHistory] Could not cache the complete history snapshot.', error);
     }
   },
 
@@ -1436,28 +1484,45 @@ export const activityAPI = {
       const nextPage = mergeRecentSavedActivities(page, [{ activity, savedAt: Date.now() }]);
       await storage.setItem(historyCacheKey, JSON.stringify({
         ...nextPage,
-        activities: nextPage.activities.slice(0, 30).map(toCachedActivity),
+        activities: nextPage.activities.map(toCachedActivity),
       }));
     } catch (error) {
       console.warn('[ActivityHistory] Could not update saved workout cache', error);
     }
   },
 
-  async listAll(limit = 1000): Promise<BackendActivity[]> {
+  async listAll(pageSize = 100): Promise<BackendActivity[]> {
+    const activities: BackendActivity[] = [];
+    const knownIds = new Set<string>();
+    const visitedCursors = new Set<string>();
+    let cursor: string | null = null;
+
     try {
-      const page = await this.listPage(null, limit);
-      if (page.activities && page.activities.length > 0) {
-        return page.activities;
+      while (true) {
+        const page = await this.listPage(cursor, pageSize);
+        page.activities.forEach((activity) => {
+          const id = String(activity.id);
+          if (knownIds.has(id)) return;
+          knownIds.add(id);
+          activities.push(activity);
+        });
+
+        const nextCursor = page.nextCursor;
+        if (!page.hasMore || !nextCursor || visitedCursors.has(nextCursor)) break;
+        visitedCursors.add(nextCursor);
+        cursor = nextCursor;
       }
     } catch (err) {
       console.warn('[ActivityAPI] listAll network error:', err);
     }
+
+    if (activities.length > 0) return activities;
     const cached = await this.getCachedFirstPage();
     return cached?.activities ?? [];
   },
 
-  async list(limit = 1000): Promise<BackendActivity[]> {
-    return this.listAll(limit);
+  async list(pageSize = 100): Promise<BackendActivity[]> {
+    return this.listAll(pageSize);
   },
 
   async get(activityId: BackendActivity['id']): Promise<BackendActivity> {

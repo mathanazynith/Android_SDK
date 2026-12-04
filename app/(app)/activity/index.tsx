@@ -328,6 +328,71 @@ const FilterTile = memo(function FilterTile({
   );
 });
 
+const DateFilterTile = memo(function DateFilterTile({
+  selectedDateFilter,
+  filterDate,
+  anchorRef,
+  accentColor,
+  surfaceColor,
+  borderColor,
+  primaryTextColor,
+  onSelectFilter,
+  onSelectDate,
+}: {
+  selectedDateFilter: ActivityDateFilter;
+  filterDate: Date;
+  anchorRef: { current: View | null };
+  accentColor: string;
+  surfaceColor: string;
+  borderColor: string;
+  primaryTextColor: string;
+  onSelectFilter: () => void;
+  onSelectDate: () => void;
+}) {
+  const isActive = selectedDateFilter !== 'all';
+  const foregroundColor = isActive ? '#000000' : primaryTextColor;
+
+  return (
+    <View
+      ref={anchorRef}
+      style={[
+        styles.filterBarButton,
+        styles.dateFilterButton,
+        {
+          backgroundColor: isActive ? accentColor : surfaceColor,
+          borderColor: isActive ? accentColor : borderColor,
+        },
+      ]}
+    >
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`Date filter: ${activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}`}
+        activeOpacity={0.75}
+        onPress={onSelectFilter}
+        style={styles.dateFilterModeAction}
+      >
+        <MaterialCommunityIcons name="calendar-month" size={14} color={foregroundColor} />
+        <Text numberOfLines={1} style={[styles.filterBarText, { color: isActive ? '#000000' : '#2196F3' }]}>
+          {activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}
+        </Text>
+        <Feather name="chevron-down" size={14} color={foregroundColor} />
+      </TouchableOpacity>
+      {isActive && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Change selected date, ${formatDateLabel(filterDate)}`}
+          activeOpacity={0.75}
+          onPress={onSelectDate}
+          style={[styles.dateFilterDateAction, { borderLeftColor: 'rgba(0,0,0,0.18)' }]}
+        >
+          <Text numberOfLines={1} style={styles.dateFilterDateText}>{formatDateLabel(filterDate)}</Text>
+          <Feather name="calendar" size={12} color="#000000" />
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+});
+
 const ActivityCard = memo(function ActivityCard({
   activity,
   accountId,
@@ -733,27 +798,19 @@ const ActivityCard = memo(function ActivityCard({
 });
 
 const HISTORY_PAGE_SIZE = 30;
-const MAX_EMPTY_HISTORY_PAGES = 5;
 
 async function fetchHistoryPageSkippingEmptyPages(cursor: string | null) {
   let nextCursor = cursor;
-  let emptyPages = 0;
+  const visitedCursors = new Set<string>();
 
   while (true) {
     const result = await activityAPI.listPage(nextCursor, HISTORY_PAGE_SIZE);
     if (result.activities.length > 0) return result;
 
-    emptyPages += 1;
     const cursorAdvanced = result.nextCursor !== null && result.nextCursor !== nextCursor;
     if (!result.hasMore || !cursorAdvanced) return result;
-
-    if (emptyPages >= MAX_EMPTY_HISTORY_PAGES) {
-      console.warn(
-        '[ActivityHistory] Stopped auto-continuing after 5 empty filtered pages.',
-        { cursor: result.nextCursor },
-      );
-      return { ...result, hasMore: true };
-    }
+    if (visitedCursors.has(result.nextCursor!)) return { ...result, hasMore: false };
+    visitedCursors.add(result.nextCursor!);
 
     nextCursor = result.nextCursor;
   }
@@ -1075,12 +1132,14 @@ export default function ActivityScreen() {
     let hasUsableHistory = hasLoadedHistoryRef.current;
     cursorRef.current = null;
     loadingFirstPageRef.current = true;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
     setHasMore(true);
     if (!hasUsableHistory) setLoading(true);
 
     try {
       setError(null);
-      const cached = await activityAPI.getCachedFirstPage();
+      const cached = hasUsableHistory ? null : await activityAPI.getCachedFirstPage();
       if (cached && requestId === requestIdRef.current) {
         hasUsableHistory = true;
         hasLoadedHistoryRef.current = true;
@@ -1090,13 +1149,57 @@ export default function ActivityScreen() {
         cursorRef.current = cached.nextCursor;
         setLoading(false);
       }
-      const result = await fetchHistoryPageSkippingEmptyPages(null);
+      let result = await fetchHistoryPageSkippingEmptyPages(null);
       if (requestId !== requestIdRef.current) return;
+
+      let allActivities = result.activities;
+      let knownIds = new Set(allActivities.map((activity) => String(activity.id)));
+      let totalCount = result.totalCount;
+      hasUsableHistory = true;
       hasLoadedHistoryRef.current = true;
-      setActivities(result.activities);
+      setActivities(allActivities);
+      setTotalHistoryCount(totalCount);
       setHasMore(result.hasMore);
-      setTotalHistoryCount(result.totalCount ?? result.activities.length);
       cursorRef.current = result.nextCursor;
+      setLoading(false);
+
+      const visitedCursors = new Set<string>();
+      let nextCursor = result.nextCursor;
+      let hasMorePages = result.hasMore;
+      loadingMoreRef.current = Boolean(hasMorePages && nextCursor);
+      setLoadingMore(loadingMoreRef.current);
+
+      while (hasMorePages && nextCursor && !visitedCursors.has(nextCursor)) {
+        if (requestId !== requestIdRef.current) return;
+        visitedCursors.add(nextCursor);
+        result = await fetchHistoryPageSkippingEmptyPages(nextCursor);
+        if (requestId !== requestIdRef.current) return;
+
+        const newActivities = result.activities.filter((activity) => {
+          const id = String(activity.id);
+          if (knownIds.has(id)) return false;
+          knownIds.add(id);
+          return true;
+        });
+        if (newActivities.length > 0) {
+          allActivities = [...allActivities, ...newActivities];
+          setActivities(allActivities);
+        }
+
+        totalCount = result.totalCount ?? totalCount;
+        setTotalHistoryCount(totalCount);
+        nextCursor = result.nextCursor;
+        hasMorePages = result.hasMore;
+        cursorRef.current = nextCursor;
+        setHasMore(hasMorePages && Boolean(nextCursor));
+      }
+
+      if (requestId !== requestIdRef.current) return;
+      setHasMore(false);
+      cursorRef.current = null;
+      const finalTotalCount = Math.max(totalCount ?? 0, allActivities.length);
+      setTotalHistoryCount(finalTotalCount);
+      void activityAPI.cacheHistorySnapshot(allActivities, finalTotalCount);
     } catch (requestError) {
       if (requestId !== requestIdRef.current) return;
       if (hasUsableHistory || hasLoadedHistoryRef.current) {
@@ -1110,6 +1213,8 @@ export default function ActivityScreen() {
     } finally {
       if (requestId === requestIdRef.current) {
         loadingFirstPageRef.current = false;
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
         setLoading(false);
       }
     }
@@ -1599,6 +1704,28 @@ export default function ActivityScreen() {
     return `${loadedCount} of ${totalHistoryCount} loaded`;
   }, [activities.length, totalHistoryCount]);
 
+  const hasActiveHistoryFilters = selectedType !== 'All types'
+    || selectedDateFilter !== 'all'
+    || selectedDistanceRange !== 'all';
+  const hasVisibleAppliedFilterChips = selectedType !== 'All types'
+    || selectedDistanceRange !== 'all';
+  const totalWorkoutsDisplay = useMemo(() => {
+    if (hasActiveHistoryFilters) {
+      const visibleCount = visibleActivities.length.toLocaleString();
+      return hasMore || loadingMore ? `${visibleCount}+` : visibleCount;
+    }
+    if (totalHistoryCount !== null) return totalHistoryCount.toLocaleString();
+    const loadedCount = activities.length.toLocaleString();
+    return hasMore || loadingMore ? `${loadedCount}+` : loadedCount;
+  }, [activities.length, hasActiveHistoryFilters, hasMore, loadingMore, totalHistoryCount, visibleActivities.length]);
+
+  const clearHistoryFilters = useCallback(() => {
+    setSelectedType('All types');
+    setSelectedDateFilter('all');
+    setSelectedDistanceRange('all');
+    setFilterDate(new Date());
+  }, []);
+
   const listExtraData = useMemo(
     () => ({
       selectionMode,
@@ -1710,63 +1837,91 @@ export default function ActivityScreen() {
       </View>
 
       <MotionEntrance delay={45}>
-        <ScrollView
-          horizontal
-          style={styles.filterRowScroll}
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRowBar}
-        >
-          <FilterTile
-            label={activityTypeOptions.find((option) => option.value === selectedType)?.label ?? 'All types'}
-            icon="run"
-            onPress={() => openFilterPopover('type', typeFilterAnchorRef, 210)}
-            anchorRef={typeFilterAnchorRef}
-            accentColor={colors.primary}
-            surfaceColor={colors.surface}
-            borderColor={colors.border}
-            primaryTextColor={colors.text}
-            isActive={selectedType !== 'All types'}
-          />
-          <FilterTile
-            label={activityDateOptions.find((option) => option.value === selectedDateFilter)?.label ?? 'All time'}
-            icon="calendar-month"
-            onPress={() => openFilterPopover('date', dateFilterAnchorRef, 250)}
-            anchorRef={dateFilterAnchorRef}
-            accentColor={colors.primary}
-            surfaceColor={colors.surface}
-            borderColor={colors.border}
-            primaryTextColor={colors.text}
-            isActive={selectedDateFilter !== 'all'}
-          />
-          <FilterTile
-            label={activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? 'Any distance'}
-            icon="ruler"
-            onPress={() => openFilterPopover('distance', distanceFilterAnchorRef, 280)}
-            anchorRef={distanceFilterAnchorRef}
-            accentColor={colors.primary}
-            surfaceColor={colors.surface}
-            borderColor={colors.border}
-            primaryTextColor={colors.text}
-            isActive={selectedDistanceRange !== 'all'}
-          />
-          {selectedDateFilter !== 'all' && (
+        <View>
+          <View style={styles.filterHeaderRow}>
             <FilterTile
-              label={formatDateLabel(filterDate)}
-              icon="calendar-month"
-              onPress={() => launchFromView(datePickerAnchorRef.current, (origin) => {
-                setDatePickerLaunchOrigin(origin);
-                setShowNativeDatePicker(true);
-              })}
-              anchorRef={datePickerAnchorRef}
+              label={activityTypeOptions.find((option) => option.value === selectedType)?.label ?? 'All types'}
+              icon="run"
+              onPress={() => openFilterPopover('type', typeFilterAnchorRef, 210)}
+              anchorRef={typeFilterAnchorRef}
               accentColor={colors.primary}
               surfaceColor={colors.surface}
               borderColor={colors.border}
               primaryTextColor={colors.text}
-              isActive
-              showChevron={false}
+              isActive={selectedType !== 'All types'}
             />
+            <DateFilterTile
+              selectedDateFilter={selectedDateFilter}
+              filterDate={filterDate}
+              anchorRef={dateFilterAnchorRef}
+              accentColor={colors.primary}
+              surfaceColor={colors.surface}
+              borderColor={colors.border}
+              primaryTextColor={colors.text}
+              onSelectFilter={() => openFilterPopover('date', dateFilterAnchorRef, 250)}
+              onSelectDate={() => launchFromView(dateFilterAnchorRef.current, (origin) => {
+                setDatePickerLaunchOrigin(origin);
+                setShowNativeDatePicker(true);
+              })}
+            />
+            <FilterTile
+              label={activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? 'Any distance'}
+              icon="ruler"
+              onPress={() => openFilterPopover('distance', distanceFilterAnchorRef, 280)}
+              anchorRef={distanceFilterAnchorRef}
+              accentColor={colors.primary}
+              surfaceColor={colors.surface}
+              borderColor={colors.border}
+              primaryTextColor={colors.text}
+              isActive={selectedDistanceRange !== 'all'}
+            />
+          </View>
+          {hasVisibleAppliedFilterChips && (
+            <View style={styles.appliedFiltersRow}>
+              <Text style={[styles.appliedFiltersLabel, { color: colors.textSecondary }]}>Applied filters:</Text>
+              {selectedType !== 'All types' && (
+                <View style={[styles.appliedFilterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text numberOfLines={1} style={[styles.appliedFilterText, { color: colors.text }]}>
+                    {activityTypeOptions.find((option) => option.value === selectedType)?.label ?? selectedType}
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove activity type filter"
+                    hitSlop={6}
+                    onPress={() => setSelectedType('All types')}
+                    style={styles.appliedFilterRemove}
+                  >
+                    <Feather name="x" size={13} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              {selectedDistanceRange !== 'all' && (
+                <View style={[styles.appliedFilterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text numberOfLines={1} style={[styles.appliedFilterText, { color: colors.text }]}>
+                    {activityDistanceOptions.find((option) => option.value === selectedDistanceRange)?.label ?? selectedDistanceRange}
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove distance filter"
+                    hitSlop={6}
+                    onPress={() => setSelectedDistanceRange('all')}
+                    style={styles.appliedFilterRemove}
+                  >
+                    <Feather name="x" size={13} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Clear all history filters"
+                onPress={clearHistoryFilters}
+                style={styles.clearFiltersAction}
+              >
+                <Text style={[styles.clearFiltersText, { color: colors.primary }]}>Clear</Text>
+              </TouchableOpacity>
+            </View>
           )}
-        </ScrollView>
+        </View>
       </MotionEntrance>
 
       {selectionMode && (
@@ -1990,6 +2145,16 @@ export default function ActivityScreen() {
         <FlatList
           ref={activityListRef}
           data={activityRows}
+          ListHeaderComponent={(
+            <View
+              accessibilityRole="summary"
+              accessibilityLabel={`Total workouts: ${totalWorkoutsDisplay}`}
+              style={styles.totalWorkoutSummaryRow}
+            >
+              <Text style={[styles.totalWorkoutSummaryLabel, { color: colors.text }]}>Total Workouts</Text>
+              <Text style={[styles.totalWorkoutSummaryCount, { color: colors.primary }]}>{totalWorkoutsDisplay}</Text>
+            </View>
+          )}
           extraData={listExtraData}
           keyExtractor={(item) => item.key}
           renderItem={renderActivityRow}
@@ -2260,6 +2425,17 @@ const styles = StyleSheet.create({
   headingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   headingCopy: { flex: 1, minWidth: 0 },
   headingActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  filterHeaderRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  totalWorkoutSummaryRow: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingLeft: 12, paddingRight: 4, paddingTop: 4, paddingBottom: 4 },
+  totalWorkoutSummaryLabel: { fontSize: 14, fontWeight: '700' },
+  totalWorkoutSummaryCount: { fontSize: 12, fontWeight: '700' },
+  appliedFiltersRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 },
+  appliedFiltersLabel: { fontSize: 11, lineHeight: 16, fontWeight: '700' },
+  appliedFilterChip: { maxWidth: '100%', minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 9, paddingRight: 3, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
+  appliedFilterText: { flexShrink: 1, fontSize: 11, lineHeight: 15, fontWeight: '700' },
+  appliedFilterRemove: { width: 25, height: 26, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  clearFiltersAction: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 5 },
+  clearFiltersText: { fontSize: 11, fontWeight: '800' },
   importGpxButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   title: { color: '#F7F7F7', fontSize: 31, fontWeight: '700' },
   subtitle: { color: '#A9ADAF', fontSize: 15, marginTop: 4 },
@@ -2276,9 +2452,11 @@ const styles = StyleSheet.create({
   deleteSelectedButtonGradient: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, paddingHorizontal: 16 },
   deleteSelectedButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   deleteButtonChevron: { position: 'absolute', right: 14, width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.18)' },
-  filterRowScroll: { marginBottom: 10 },
-  filterRowBar: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', gap: 6, paddingRight: 2 },
-  filterBarButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 10, borderWidth: 1, minHeight: 36 },
+  filterBarButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 10, borderWidth: 1, minHeight: 36, flexShrink: 0 },
+  dateFilterButton: { paddingHorizontal: 0, paddingVertical: 0, gap: 0, overflow: 'hidden' },
+  dateFilterModeAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 7, paddingRight: 5 },
+  dateFilterDateAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 7, borderLeftWidth: StyleSheet.hairlineWidth },
+  dateFilterDateText: { color: '#000000', fontSize: 11, lineHeight: 15, fontWeight: '700' },
   filterPopoverBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.12)' },
   filterPopoverCard: { position: 'absolute', borderWidth: 1, borderRadius: 14, padding: 8, overflow: 'visible', elevation: 18, shadowColor: '#000000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.18, shadowRadius: 14 },
   filterPopoverScroll: { flexGrow: 0, flexShrink: 1 },
@@ -2287,7 +2465,7 @@ const styles = StyleSheet.create({
   optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 2 },
   optionText: { fontSize: 14, fontWeight: '600' },
   scrollContent: { paddingBottom: 118 },
-  sectionHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingBottom: 8 },
+  sectionHeader: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 4, paddingBottom: 6 },
   sectionTitle: { flex: 1, fontSize: 19, fontWeight: '700' },
   sectionCount: { fontSize: 12, fontWeight: '600' },
   dayHeader: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 12, paddingRight: 4, marginTop: 2 },
