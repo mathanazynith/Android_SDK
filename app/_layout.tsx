@@ -100,6 +100,8 @@ export default function RootLayout() {
                   <Stack screenOptions={{ headerShown: false }}>
                     <Stack.Screen name="index" />
                     <Stack.Screen name="oauthredirect" />
+                    <Stack.Screen name="zyapp" />
+                    <Stack.Screen name="zyrun" />
                     <Stack.Screen name="(auth)" />
                     <Stack.Screen name="(app)" />
                   </Stack>

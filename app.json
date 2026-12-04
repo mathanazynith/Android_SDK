@@ -5,7 +5,10 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/Zy-Run_Official.png",
-    "scheme": "com.zyapp",
+    "scheme": [
+      "com.zyapp",
+      "garmin"
+    ],
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/Zy-Run_Official.png"
