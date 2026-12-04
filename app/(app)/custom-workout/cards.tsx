@@ -1,5 +1,5 @@
 import { Alert } from '@/components/ThemedAlert';
-import { Feather } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -19,6 +19,7 @@ import {
     View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import Svg, { Circle, Line, Path } from "react-native-svg";
 import BenchmarkBadgeIcon from "../../../components/BenchmarkBadgeIcon";
 import ThemedCalendarPicker from "../../../components/common/ThemedCalendarPicker";
 import { RunningLoader } from "../../../components/common/RunningLoader";
@@ -47,6 +48,146 @@ import {
 } from "../../../src/utils/workoutCalculations";
 import { buildWorkoutExecutionPlan } from "../../../src/utils/workoutPlanBuilder";
 import { useCustomWorkout } from "./workout-context";
+
+function CardStepSilhouette({
+  type,
+  size = 18,
+  color,
+}: {
+  type: "warmup" | "run" | "cooldown";
+  size?: number;
+  color: string;
+}) {
+  if (type === "warmup") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Circle cx="15" cy="6.8" r="2" stroke={color} strokeWidth={1.75} />
+        <Path
+          d="M16.2 3.2 C12.5 2.8, 9.6 5.2, 8.6 9.2 L7.2 13.8 L3.6 20.4"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M7.6 13.8 L12.6 16.2 L15.4 20.6"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M11.6 9.5 L14 12.6 L11.5 15"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    );
+  }
+
+  if (type === "run") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Line x1="2.5" y1="12.5" x2="6" y2="12.5" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+        <Line x1="1.8" y1="15" x2="5.5" y2="15" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+        <Line x1="3" y1="17.5" x2="6" y2="17.5" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+        <Circle cx="15.2" cy="4.6" r="2" stroke={color} strokeWidth={1.75} />
+        <Path
+          d="M9.2 10.6 L11.2 8.2 L14.4 8.6 L16.2 11.2 L18.8 10"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M13.5 8.8 L11.8 14.2 L8.2 19.6"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M11.8 14.2 L15.4 16 L14.6 20.4"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    );
+  }
+
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx="13.2" cy="4.6" r="2" stroke={color} strokeWidth={1.75} />
+      <Path
+        d="M9.4 12.8 L10.6 9.2 L13.4 8.6 L15.6 10.8 L17.6 11.8"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M12.6 8.8 L11.6 14.4 L8.8 20.6"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M11.6 14.4 L14.2 17.2 L15.4 20.6"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+type CardBadgeKind = "warmup" | "effort" | "repeat" | "cooldown";
+
+function getWorkoutCardBadges(item: UserWorkoutResponse): CardBadgeKind[] {
+  const segs = Array.isArray(item.segments) ? item.segments : [];
+  if (segs.length > 0) {
+    let hasWarmup = false;
+    let hasEffort = false;
+    let hasRepeat = false;
+    let hasCooldown = false;
+
+    for (const seg of segs) {
+      const t = String(seg.segment_type || "").toLowerCase();
+      if (t.includes("warm")) {
+        hasWarmup = true;
+      } else if (t.includes("cool")) {
+        hasCooldown = true;
+      } else if (t === "rest" || t.includes("recovery")) {
+        continue;
+      } else {
+        const repVal = Number((seg as { repeats?: number; repeat_count?: number }).repeats ?? (seg as { repeat_count?: number }).repeat_count ?? 1);
+        const isRepeated = repVal > 1 || Boolean((seg as { group_id?: string | null }).group_id);
+        if (isRepeated) hasRepeat = true;
+        else hasEffort = true;
+      }
+    }
+
+    const badges: CardBadgeKind[] = [];
+    if (hasWarmup) badges.push("warmup");
+    if (hasEffort) badges.push("effort");
+    if (hasRepeat) badges.push("repeat");
+    if (hasCooldown) badges.push("cooldown");
+    if (badges.length > 0) return badges;
+  }
+
+  if (item.id < 0) {
+    const preset = PRESET_WORKOUTS.find((p) => p.title === item.title) || PRESET_WORKOUTS[-item.id - 100];
+    if (preset?.repeats && preset.repeats > 1) return ["repeat"];
+  }
+
+  return ["effort"];
+}
 
 export default function CustomWorkoutCards() {
   const { loadWorkout, reset } = useCustomWorkout();
@@ -578,54 +719,24 @@ export default function CustomWorkoutCards() {
         }}
         disabled={isAnyLoading}
       >
-        {/* Card Header */}
-        <View style={styles.cardHeader}>
-          <View style={styles.cardTitleBox}>
-            <View style={styles.badgeRow}>
-              <View style={[styles.customBadge, isPreset && styles.popularBadge, isPlan && styles.planBadge]}>
-                <Text style={styles.customBadgeText}>
-                  {isPreset ? "POPULAR" : isPlan ? "PLAN" : "CUSTOM"}
-                </Text>
-              </View>
-              {isBenchmark && isBenchmarkAllowed ? (
-                <View style={[styles.benchmarkBadge, isPlan && { backgroundColor: "rgba(245, 158, 11, 0.15)", borderColor: "rgba(245, 158, 11, 0.35)" }]}>
-                  <BenchmarkBadgeIcon size={12} color={isPlan ? "#F59E0B" : "#30D158"} />
-                  <Text style={[styles.benchmarkBadgeText, isPlan && { color: "#F59E0B" }]}>BENCHMARK</Text>
-                </View>
-              ) : null}
-              {!isPreset && (
-                <TouchableOpacity
-                  style={[styles.dateBadge, !item.workout_date && styles.dateBadgeUnscheduled]}
-                  onPress={(e) => {
-                    e.stopPropagation();
-                    if (!selectionMode) {
-                      setSchedulingWorkout(item);
-                    }
-                  }}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityRole="button"
-                  accessibilityLabel={item.workout_date ? `Scheduled: ${item.workout_date}` : "Schedule"}
-                >
-                  <Feather
-                    name="calendar"
-                    size={11}
-                    color={item.workout_date ? colors.primary : colors.textTertiary}
-                  />
-                  <Text
-                    style={[
-                      styles.dateBadgeText,
-                      !item.workout_date && { color: colors.textTertiary },
-                    ]}
-                  >
-                    {item.workout_date || "Schedule"}
-                  </Text>
-                </TouchableOpacity>
-              )}
+        {/* Top Row: Category Pill + Distance • Duration + Date / Checkbox */}
+        <View style={styles.cardTopRow}>
+          <View style={styles.cardTopLeft}>
+            <View style={[styles.customBadge, isPreset && styles.popularBadge, isPlan && styles.planBadge]}>
+              <Text style={[styles.customBadgeText, isPreset && styles.popularBadgeText, isPlan && styles.planBadgeText]}>
+                {isPreset ? "POPULAR" : isPlan ? "PLAN" : "CUSTOM"}
+              </Text>
             </View>
-            <Text style={styles.cardTitle}>
-              {item.title || "Custom Workout"}
-            </Text>
+            {isBenchmark && isBenchmarkAllowed ? (
+              <View style={[styles.benchmarkBadge, isPlan && { backgroundColor: "rgba(245, 158, 11, 0.15)", borderColor: "rgba(245, 158, 11, 0.35)" }]}>
+                <BenchmarkBadgeIcon size={11} color={isPlan ? "#F59E0B" : "#30D158"} />
+              </View>
+            ) : null}
           </View>
+
+          <Text style={styles.cardTopMetrics} numberOfLines={1}>
+            {formatWorkoutDistance(item, profileUnit)}  •  {formatWorkoutDuration(item)}
+          </Text>
 
           {selectionMode ? (
             <TouchableOpacity
@@ -648,106 +759,112 @@ export default function CustomWorkoutCards() {
                 />
               )}
             </TouchableOpacity>
+          ) : !isPreset ? (
+            <TouchableOpacity
+              style={styles.cardTopDateBtn}
+              onPress={(e) => {
+                e.stopPropagation();
+                setSchedulingWorkout(item);
+              }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={item.workout_date ? `Scheduled: ${item.workout_date}` : "Schedule"}
+            >
+              <Text style={[styles.cardTopDateText, !item.workout_date && { color: colors.textTertiary }]}>
+                {item.workout_date || "Schedule"}
+              </Text>
+            </TouchableOpacity>
           ) : (
-            <View style={styles.cardHeaderRight}>
-              {isBenchmarkAllowed && !isPreset && (
+            <View style={{ width: 12 }} />
+          )}
+        </View>
+
+        {/* Middle Row: Workout Title */}
+        <Text style={styles.cardTitle} numberOfLines={1}>
+          {item.title || "Custom Workout"}
+        </Text>
+
+        {/* Bottom Row: Overlapping Step Mannequin Circles on Left + Bookmark & Play Circles on Right */}
+        <View style={styles.cardBottomRow}>
+          <View style={styles.cardBadgesCluster}>
+            {getWorkoutCardBadges(item).map((kind, idx) => {
+              const bg =
+                kind === "warmup"
+                  ? "#3D1614"
+                  : kind === "cooldown"
+                    ? "#0A2742"
+                    : kind === "repeat"
+                      ? "#2C2C2E"
+                      : "#0F331E";
+
+              return (
+                <View
+                  key={`${item.id}-${kind}`}
+                  style={[
+                    styles.cardStepCircle,
+                    { backgroundColor: bg, marginLeft: idx === 0 ? 0 : -8 },
+                  ]}
+                >
+                  {kind === "repeat" ? (
+                    <Feather name="repeat" size={15} color="#FFFFFF" />
+                  ) : (
+                    <CardStepSilhouette
+                      type={kind === "effort" ? "run" : kind}
+                      size={17}
+                      color={kind === "warmup" ? "#FF453A" : kind === "cooldown" ? "#0A84FF" : "#30D158"}
+                    />
+                  )}
+                </View>
+              );
+            })}
+          </View>
+
+          {!selectionMode ? (
+            <View style={styles.cardBottomActions}>
+              {isBenchmarkAllowed && !isPreset ? (
                 <TouchableOpacity
                   onPress={(e) => {
                     e.stopPropagation();
                     handleToggleBenchmark(item.id, item.title);
                   }}
-                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                  style={styles.cardBenchmarkBtn}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={[
+                    styles.cardActionCircle,
+                    {
+                      backgroundColor: isBenchmark
+                        ? isPlan
+                          ? "rgba(245, 158, 11, 0.20)"
+                          : "rgba(48, 209, 88, 0.20)"
+                        : "rgba(255, 255, 255, 0.08)",
+                    },
+                  ]}
                   accessibilityLabel={isBenchmark ? "Remove from benchmark" : "Set as benchmark"}
                 >
                   <BenchmarkBadgeIcon
-                    size={18}
+                    size={17}
                     color={isBenchmark ? (isPlan ? "#F59E0B" : "#30D158") : "#8E8E93"}
                   />
                 </TouchableOpacity>
-              )}
+              ) : null}
 
-              {isEditing ? (
-                <RunningLoader size={18} fillColor={colors.primary} />
-              ) : (
-                <Feather name="chevron-right" size={20} color={colors.iconSecondary} />
-              )}
+              <TouchableOpacity
+                style={styles.cardPlayCircle}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleStartWorkout(item);
+                }}
+                disabled={isAnyLoading}
+                activeOpacity={0.85}
+                accessibilityLabel="Start workout"
+              >
+                {isStarting ? (
+                  <RunningLoader size={17} fillColor="#30D158" />
+                ) : (
+                  <Ionicons name="play" size={16} color="#30D158" style={{ marginLeft: 2 }} />
+                )}
+              </TouchableOpacity>
             </View>
-          )}
-        </View>
-
-        {/* Metrics Row */}
-        <View style={styles.metricsRow}>
-          <View style={styles.metricItem}>
-            <Text style={styles.metricLabel}>DURATION</Text>
-            <Text style={styles.metricValue}>{formatWorkoutDuration(item)}</Text>
-          </View>
-          <View style={styles.metricDivider} />
-          <View style={styles.metricItem}>
-            <Text style={styles.metricLabel}>DISTANCE</Text>
-            <Text style={styles.metricValue}>
-              {formatWorkoutDistance(item, profileUnit)}
-            </Text>
-          </View>
-          <View style={styles.metricDivider} />
-          <View style={styles.metricItem}>
-            <Text style={styles.metricLabel}>
-              {item.is_custom !== false && item.segments && item.segments.length > 0 ? "TOTAL STEPS" : "TARGET PACE"}
-            </Text>
-            <Text style={styles.metricValue}>
-              {item.is_custom !== false && item.segments && item.segments.length > 0
-                ? `${item.segments.length}`
-                : getTargetPace(item, profileUnit)}
-            </Text>
-          </View>
-        </View>
-
-        {/* Notes if any */}
-        {item.notes ? (
-          <Text style={styles.cardNotes}>
-            📝 {item.notes}
-          </Text>
-        ) : null}
-
-        {/* Tap to Edit Hint & Start Workout Button */}
-        <View style={styles.cardFooter}>
-          <View style={styles.editHintRow}>
-            <Feather
-              name={selectionMode ? "check-circle" : "edit-3"}
-              size={13}
-              color={selectionMode ? "#30D158" : colors.textTertiary}
-            />
-            <Text style={[styles.editHintText, selectionMode && { color: "#30D158" }]}>
-              {selectionMode
-                ? isSelected
-                  ? "Selected for deletion"
-                  : "Tap card to select"
-                : isPreset || isPlan
-                ? "Tap card to view setup"
-                : "Tap card to view & edit"}
-            </Text>
-          </View>
-
-          {!selectionMode && (
-            <TouchableOpacity
-              style={styles.startButton}
-              onPress={(e) => {
-                e.stopPropagation();
-                handleStartWorkout(item);
-              }}
-              disabled={isAnyLoading}
-              activeOpacity={0.85}
-            >
-              {isStarting ? (
-                <RunningLoader size={18} fillColor={colors.primaryText} />
-              ) : (
-                <>
-                  <Feather name="play" size={18} color={colors.primaryText} />
-                  <Text style={styles.startButtonText}>START WORKOUT</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          )}
+          ) : null}
         </View>
       </TouchableOpacity>
     );
@@ -1192,10 +1309,79 @@ const createStyles = (colors: ThemeColors, isDark: boolean) =>
     },
     card: {
       backgroundColor: colors.surface,
-      borderRadius: 18,
-      padding: 18,
-      borderWidth: 1.5,
+      borderRadius: 22,
+      paddingHorizontal: 18,
+      paddingVertical: 16,
+      borderWidth: 1,
       borderColor: colors.border,
+    },
+    cardTopRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+    },
+    cardTopLeft: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    cardTopMetrics: {
+      color: colors.textSecondary,
+      fontSize: 13,
+      fontWeight: "600",
+      flex: 1,
+      textAlign: "center",
+    },
+    cardTopDateBtn: {
+      paddingVertical: 2,
+      paddingHorizontal: 4,
+    },
+    cardTopDateText: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      fontWeight: "600",
+    },
+    cardBottomRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginTop: 14,
+    },
+    cardBadgesCluster: {
+      flexDirection: "row",
+      alignItems: "center",
+    },
+    cardStepCircle: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      borderWidth: 1.5,
+      borderColor: colors.surface,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    cardBottomActions: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+    },
+    cardActionCircle: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    cardPlayCircle: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      borderWidth: 1.5,
+      borderColor: "#30D158",
+      backgroundColor: "rgba(48, 209, 88, 0.14)",
+      alignItems: "center",
+      justifyContent: "center",
     },
     cardSelected: {
       backgroundColor: isDark ? "#142519" : "#E8F5E9",
@@ -1263,7 +1449,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) =>
       backgroundColor: "transparent",
     },
     dateBadgeText: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
-    cardTitle: { flexShrink: 1, minWidth: 0, color: colors.textPrimary, fontSize: 19, fontWeight: "700" },
+    cardTitle: { flexShrink: 1, minWidth: 0, color: colors.textPrimary, fontSize: 19, fontWeight: "700", marginTop: 10 },
     cardHeaderRight: {
       flexDirection: "row",
       alignItems: "center",
