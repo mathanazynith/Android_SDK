@@ -17,7 +17,6 @@ import {
   changePlanAnswers,
   getWorkoutPlanGenerationActions,
   getWorkoutPlanGenerationState,
-  retryPlanLookup,
   startNewPlanAssessment,
 } from '../../src/utils/workoutPlanGeneration';
 
@@ -89,6 +88,8 @@ export default function PlanRecommendationScreen() {
     workoutPlanError,
     isWorkoutPlanRetryable,
     fetchWorkoutPlan,
+    retryWorkoutPlanGeneration,
+    workoutAssignment,
     goToPrevious,
     reset,
   } = useQuestionnaire();
@@ -187,10 +188,12 @@ export default function PlanRecommendationScreen() {
     hasPlan: Boolean(workoutPlan),
     error: workoutPlanError,
   });
+  const assignmentStatus = workoutAssignment?.status?.toLowerCase();
   const actions = getWorkoutPlanGenerationActions(
     planState,
     isWorkoutPlanRetryable,
     Boolean(navigationError),
+    !workoutAssignment?.requires_subscription && assignmentStatus !== 'generated',
   );
 
   if (isAssessmentResultLoading || planState === 'loading') {
@@ -244,7 +247,9 @@ export default function PlanRecommendationScreen() {
               color={planState === 'error' ? '#D32F2F' : colors.primary}
             />
             <Text style={[styles.stepText, { color: colors.textSecondary }]}>
-              {planState === 'no_match'
+              {workoutAssignment?.requires_subscription
+                ? 'Subscription Required'
+                : planState === 'no_match'
                 ? 'No Matching Plan'
                 : planState === 'error'
                   ? 'Plan Request Failed'
@@ -261,12 +266,18 @@ export default function PlanRecommendationScreen() {
               color={planState === 'no_match' ? colors.primary : '#D32F2F'}
             />
             <Text style={[styles.failureTitle, { color: colors.textPrimary }]}>
-              {planState === 'no_match'
+              {workoutAssignment?.requires_subscription
+                ? 'A subscription is needed to generate your plan'
+                : planState === 'no_match'
                 ? 'No plan matches these selections'
                 : 'We couldn’t load your plan'}
             </Text>
             <Text style={[styles.failureText, { color: colors.textSecondary }]}>
-              {planState === 'no_match'
+              {workoutAssignment?.requires_subscription
+                ? 'A workout-plan subscription is required before the backend can generate your plan.'
+                : assignmentStatus === 'failed' && workoutAssignment?.reason
+                  ? workoutAssignment.reason
+                : planState === 'no_match'
                 ? 'Change your answers and try again, or start a fresh assessment.'
                 : workoutPlanError || 'Check your connection and try again.'}
             </Text>
@@ -329,12 +340,36 @@ export default function PlanRecommendationScreen() {
         {actions.includes('retry') ? (
           <TouchableOpacity
             style={[styles.secondaryButton, { borderColor: colors.border }]}
-            onPress={() => void retryPlanLookup(fetchWorkoutPlan)}
-            disabled={isNavigatingBack || isStartingOver}
+            onPress={() => void retryWorkoutPlanGeneration()}
+            disabled={isWorkoutPlanLoading || isNavigatingBack || isStartingOver}
             accessibilityRole="button"
           >
-            <Text style={[styles.secondaryButtonText, { color: colors.text }]}>Try again</Text>
+            <Text style={[styles.secondaryButtonText, { color: colors.text }]}>
+              {isWorkoutPlanLoading ? 'Generating plan…' : 'Try again'}
+            </Text>
           </TouchableOpacity>
+        ) : null}
+        {workoutAssignment?.requires_subscription ? (
+          <>
+            <TouchableOpacity
+              style={[styles.secondaryButton, { borderColor: colors.border }]}
+              onPress={() => router.push('/(app)/profile/subscription')}
+              disabled={isWorkoutPlanLoading || isNavigatingBack || isStartingOver}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.secondaryButtonText, { color: colors.text }]}>View subscription options</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.saveButton, { backgroundColor: colors.primary }]}
+              onPress={() => void retryWorkoutPlanGeneration()}
+              disabled={isWorkoutPlanLoading || isNavigatingBack || isStartingOver}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.saveButtonText, { color: colors.primaryText }]}>
+                {isWorkoutPlanLoading ? 'Generating plan…' : 'I subscribed - generate my plan'}
+              </Text>
+            </TouchableOpacity>
+          </>
         ) : null}
         {actions.includes('change_answers') ? (
           <TouchableOpacity

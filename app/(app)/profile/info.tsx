@@ -12,7 +12,7 @@ import { getTabLaunchParams, launchFromView, type DashboardLaunchOrigin } from "
 import { BRAND_GREEN, useTheme } from "../../../contexts/ThemeContext";
 import { resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
-import { subscriptionAPI, type UserSubscription } from "../../../src/services/subscriptionApi";
+import { isSubscriptionPurchaseBlocked, subscriptionAPI, type UserSubscription } from "../../../src/services/subscriptionApi";
 import { getDistanceUnitCode } from "../../../utils/distanceUnit";
 
 type DetailRowProps = { label: string; value: string; compactValue?: boolean };
@@ -71,10 +71,9 @@ const formatSubscriptionAmount = (subscription: UserSubscription) => {
     formattedAmount = `${subscription.currency} ${amount.toFixed(2)}`;
   }
 
-  const interval = subscription.billing_interval;
-  const unit = subscription.billing_interval_unit;
-  const period = interval > 0 && unit
-    ? ` / ${interval} ${interval === 1 ? unit : `${unit}s`}`
+  const durationMonths = subscription.duration_months;
+  const period = subscription.is_recurring && durationMonths > 0
+    ? ` / ${durationMonths} ${durationMonths === 1 ? "month" : "months"}`
     : "";
   return `${formattedAmount}${period}`;
 };
@@ -98,7 +97,7 @@ export default function ProfileScreen() {
           if (!isCurrent) return;
           const subscription = data.subscription;
           setActiveSubscription(
-            subscription && ["active", "trialing"].includes(subscription.status)
+            isSubscriptionPurchaseBlocked(subscription)
               ? subscription
               : null,
           );
@@ -273,7 +272,11 @@ export default function ProfileScreen() {
               <View style={[styles.statusBadge, { backgroundColor: colors.selected }]}>
                 <View style={[styles.statusDot, { backgroundColor: BRAND_GREEN }]} />
                 <Text style={[styles.statusBadgeText, { color: colors.primary }]}>
-                  {activeSubscription.status === "trialing" ? "TRIAL" : "ACTIVE"}
+                  {activeSubscription.status === "trialing"
+                    ? "TRIAL"
+                    : activeSubscription.status === "authenticated"
+                      ? "AUTHORIZED"
+                      : "ACTIVE"}
                 </Text>
               </View>
             ) : null}

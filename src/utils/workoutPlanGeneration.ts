@@ -63,6 +63,7 @@ export const getWorkoutPlanGenerationActions = (
   state: WorkoutPlanGenerationState,
   canRetry = true,
   canStartOverOnNavigationFailure = false,
+  canGenerate = false,
 ): WorkoutPlanGenerationAction[] => {
   if (state === 'available') {
     return [
@@ -71,10 +72,16 @@ export const getWorkoutPlanGenerationActions = (
       ...(canStartOverOnNavigationFailure ? ['start_over' as const] : []),
     ];
   }
-  if (state === 'no_match') return ['change_answers', 'start_over'];
+  if (state === 'no_match') {
+    return [
+      ...(canGenerate ? ['retry' as const] : []),
+      'change_answers',
+      'start_over',
+    ];
+  }
   if (state === 'error') {
     return [
-      ...(canRetry ? ['retry' as const] : []),
+      ...(canRetry || canGenerate ? ['retry' as const] : []),
       'change_answers',
       'start_over',
     ];

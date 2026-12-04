@@ -96,6 +96,7 @@ function AppLayoutContent() {
           || route.name === 'profile-info'
           || route.name === 'profile-edit'
           || route.name === 'profile-subscription'
+          || route.name === 'profile-subscription-checkout'
           || route.name === 'dashboard-workout-details'
           || route.name === 'activity/[id]'
         }
@@ -219,6 +220,15 @@ function AppLayoutContent() {
           />
           <Stack.Screen
             name="profile-subscription"
+            options={{
+              animation: 'none',
+              presentation: 'transparentModal',
+              contentStyle: { backgroundColor: 'transparent' },
+              gestureEnabled: false,
+            }}
+          />
+          <Stack.Screen
+            name="profile-subscription-checkout"
             options={{
               animation: 'none',
               presentation: 'transparentModal',

@@ -642,7 +642,10 @@ export default function QuestionnaireScreen() {
   const [liveSelectionErrors, setLiveSelectionErrors] = useState<Record<string, string[]>>({});
   const [isLiveSelectionValidationPending, setIsLiveSelectionValidationPending] = useState(false);
   const [isLiveSelectionReady, setIsLiveSelectionReady] = useState(true);
+  const [liveValidationUnavailableFor, setLiveValidationUnavailableFor] = useState<number | null>(null);
   const liveSelectionValidationRequest = React.useRef(0);
+  const liveSelectionValidationUnavailable = React.useRef(false);
+  const liveSelectionValidationAssessmentId = React.useRef<number | null>(null);
   const racePredictionRequestId = React.useRef(0);
 
   const getQuestionValidationMessages = (question: Question): string[] => {
@@ -880,10 +883,14 @@ export default function QuestionnaireScreen() {
   useEffect(() => {
     const question = backendConfiguredSelectionQuestion;
     const requestId = ++liveSelectionValidationRequest.current;
+    if (liveSelectionValidationAssessmentId.current !== assessmentId) {
+      liveSelectionValidationAssessmentId.current = assessmentId;
+      liveSelectionValidationUnavailable.current = false;
+    }
     if (!assessmentId || !question) {
-      setLiveSelectionErrors({});
-      setIsLiveSelectionValidationPending(false);
-      setIsLiveSelectionReady(true);
+      return;
+    }
+    if (liveSelectionValidationUnavailable.current) {
       return;
     }
 
@@ -921,29 +928,41 @@ export default function QuestionnaireScreen() {
         const response = await assessmentAPI.validateAnswers(assessmentId, answers);
         if (requestId !== liveSelectionValidationRequest.current) return;
         const data = response.data ?? {};
-        const errors: Array<Record<string, any>> = Array.isArray(data.validation_errors)
+        const errors: Array<string | Record<string, any>> = Array.isArray(data.validation_errors)
           ? data.validation_errors
           : [];
         const mapped: Record<string, string[]> = {};
         errors.forEach((item) => {
+          const validation = typeof item === "string" ? null : item;
           const target = String(
-            item?.target_question
-              ?? item?.question_slug
-              ?? item?.metadata?.target_question
-              ?? item?.metadata?.question_slug
+            validation?.target_question
+              ?? validation?.question_slug
+              ?? validation?.metadata?.target_question
+              ?? validation?.metadata?.question_slug
               ?? question.slug
               ?? questionKey
           ).trim().toLowerCase();
-          const message = String(item?.message ?? item?.error ?? item?.detail ?? "").trim();
+          const message = typeof item === "string"
+            ? item.trim()
+            : String(item?.message ?? item?.error ?? item?.detail ?? "").trim();
           if (message) mapped[target] = [...(mapped[target] ?? []), message];
         });
         setLiveSelectionErrors(mapped);
         setIsLiveSelectionReady(data.ready !== false);
       } catch (validationError: any) {
         if (requestId !== liveSelectionValidationRequest.current) return;
+        if (validationError?.response?.status === 404) {
+          liveSelectionValidationUnavailable.current = true;
+          setLiveSelectionErrors({});
+          setIsLiveSelectionReady(true);
+          setLiveValidationUnavailableFor(assessmentId);
+          return;
+        }
         const backendErrors = validationError?.response?.data?.validation_errors;
         const message = Array.isArray(backendErrors)
-          ? String(backendErrors[0]?.message ?? backendErrors[0]?.detail ?? "").trim()
+          ? typeof backendErrors[0] === "string"
+            ? backendErrors[0].trim()
+            : String(backendErrors[0]?.message ?? backendErrors[0]?.detail ?? "").trim()
           : "";
         setLiveSelectionErrors(message
           ? { [String(question.slug ?? questionKey).toLowerCase()]: [message] }
@@ -958,6 +977,16 @@ export default function QuestionnaireScreen() {
 
     return () => clearTimeout(timer);
   }, [assessmentId, backendConfiguredSelectionQuestion, currentPageAnswers, currentPageQuestions]);
+
+  const liveValidationNotice = liveValidationUnavailableFor === assessmentId
+    ? "Live selection checks are unavailable. The server will validate your answers when you continue."
+    : null;
+  const isLiveSelectionCheckPending = Boolean(
+    assessmentId && backendConfiguredSelectionQuestion && isLiveSelectionValidationPending,
+  );
+  const isLiveSelectionCheckReady = !assessmentId
+    || !backendConfiguredSelectionQuestion
+    || isLiveSelectionReady;
 
   if (isLoading) {
     return (
@@ -1450,8 +1479,8 @@ export default function QuestionnaireScreen() {
     || hasClientValidationErrors
     || Boolean(insufficientTrainingMessage)
     || isRacePredictionLoading
-    || isLiveSelectionValidationPending
-    || !isLiveSelectionReady
+    || isLiveSelectionCheckPending
+    || !isLiveSelectionCheckReady
     || Object.values(liveSelectionErrors).some((messages) => messages.length > 0)
     || Boolean(racePredictionValidationMessage)
     || isSubmitting
@@ -1530,9 +1559,9 @@ export default function QuestionnaireScreen() {
           direction={pageTransitionDirection === 'forward' ? 'right' : 'left'}
           style={styles.pageContainer}
         >
-          {questionnaireNotice ? (
+          {questionnaireNotice || liveValidationNotice ? (
             <View style={styles.noticeBanner}>
-              <Text style={styles.noticeBannerText}>{questionnaireNotice}</Text>
+              <Text style={styles.noticeBannerText}>{questionnaireNotice || liveValidationNotice}</Text>
             </View>
           ) : null}
           {error && (

@@ -23,6 +23,14 @@ describe('workout plan generation flow', () => {
     ]);
   });
 
+  it('offers backend plan generation when no plan exists and assignment is not complete', () => {
+    expect(getWorkoutPlanGenerationActions('no_match', false, false, true)).toEqual([
+      'retry',
+      'change_answers',
+      'start_over',
+    ]);
+  });
+
   it('returns to the questionnaire after a successful rewind without changing answers', async () => {
     const answers = { goal: { value: '5k' }, days: { value: 3 } };
     const goToPrevious = vi.fn(async () => true);

@@ -27,6 +27,17 @@ export const parseTimeValue = (
 export const formatTimeValue = ({ hours, minutes, seconds }: TimeParts): string =>
   `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 
+export const isTimePickerValueEcho = (
+  value: string | undefined,
+  emittedValues: ReadonlyMap<string, number>,
+  isInteracting: boolean,
+  now: number,
+): boolean => {
+  if (!value) return false;
+  const emittedAt = emittedValues.get(value);
+  return emittedAt !== undefined && (isInteracting || now - emittedAt < 2000);
+};
+
 /**
  * Calculates updated time parts and rollover delta when scrolling a wheel axis.
  *
@@ -54,55 +65,21 @@ export const calculateRolloverTime = (
   const prevCycle = Math.floor(prevIndex / 60);
   const newCycle = Math.floor(newIndex / 60);
   const cycleDelta = newCycle - prevCycle;
-  const newValue = ((newIndex % 60) + 60) % 60;
-
-  if (axis === 'seconds') {
-    if (cycleDelta === 0) {
-      return {
-        nextTime: { ...currentTime, seconds: newValue },
-        cycleDelta: 0,
-      };
-    }
-
-    const currentTotalMinutes = currentTime.hours * 60 + currentTime.minutes;
-    let nextTotalMinutes = currentTotalMinutes + cycleDelta;
-    if (nextTotalMinutes < 0) {
-      nextTotalMinutes = 0;
-    }
-
-    const nextHours = Math.min(maxHours, Math.floor(nextTotalMinutes / 60));
-    const nextMinutes = nextTotalMinutes % 60;
-
-    return {
-      nextTime: {
-        hours: nextHours,
-        minutes: nextMinutes,
-        seconds: newValue,
-      },
-      cycleDelta,
-    };
-  }
-
-  // axis === 'minutes'
-  if (cycleDelta === 0) {
-    return {
-      nextTime: { ...currentTime, minutes: newValue },
-      cycleDelta: 0,
-    };
-  }
-
-  let nextHours = currentTime.hours + cycleDelta;
-  if (nextHours < 0) {
-    nextHours = 0;
-  } else if (nextHours > maxHours) {
-    nextHours = maxHours;
-  }
+  const currentTotalSeconds = currentTime.hours * 3600
+    + currentTime.minutes * 60
+    + currentTime.seconds;
+  const movementInSeconds = (newIndex - prevIndex) * (axis === 'minutes' ? 60 : 1);
+  const maxTotalSeconds = maxHours * 3600 + 59 * 60 + 59;
+  const nextTotalSeconds = Math.max(0, Math.min(maxTotalSeconds, currentTotalSeconds + movementInSeconds));
+  const nextHours = Math.floor(nextTotalSeconds / 3600);
+  const nextMinutes = Math.floor((nextTotalSeconds % 3600) / 60);
+  const nextSeconds = nextTotalSeconds % 60;
 
   return {
     nextTime: {
       hours: nextHours,
-      minutes: newValue,
-      seconds: currentTime.seconds,
+      minutes: nextMinutes,
+      seconds: nextSeconds,
     },
     cycleDelta,
   };

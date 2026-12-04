@@ -355,10 +355,12 @@ export const assessmentAPI = {
   submitAnswers: async (
     assessmentId: number,
     answers: any[],
-    goalSelection?: { option: "AGGRESSIVE" | "SYSTEM_PREDICTED"; time: string }
+    goalSelection?: { option: "AGGRESSIVE" | "SYSTEM_PREDICTED"; time: string },
+    goalConfirmation = false
   ) => {
       const payload = {
         answers,
+        ...(goalConfirmation ? { goal_confirmation: true } : {}),
         ...(goalSelection ? {
           goal_option: goalSelection.option,
           goal_option_goal_time: (() => {
@@ -389,6 +391,8 @@ export const assessmentAPI = {
     api.post(`/assessments/${assessmentId}/answers/back/`),
   getResults: (assessmentId: number) =>
     api.get(`/assessments/${assessmentId}/results/`),
+  savePlan: (assessmentId: number) =>
+    api.post(`/assessments/${assessmentId}/save-plan/`),
   checkAPI: (assessmentId: number, payload: Record<string, unknown>) =>
     api.post(`/assessments/${assessmentId}/race-prediction/check/`, payload),
   validateAnswers: (assessmentId: number, answers: Array<Record<string, unknown>>) =>

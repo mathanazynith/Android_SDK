@@ -78,6 +78,20 @@ export interface AssessmentState {
   computedResponses: any;
 }
 
+export interface WorkoutAssignment {
+  status?: string;
+  reason?: string;
+  requires_subscription?: boolean;
+  paywall?: unknown;
+  workout_plan_id?: number;
+}
+
+export interface GoalValidation {
+  code?: string;
+  message?: string;
+  training_sequence?: Record<string, unknown>;
+}
+
 // ========== Service ==========
 class AssessmentService {
   private questionsCache: Question[] | null = null;
@@ -259,13 +273,16 @@ class AssessmentService {
   async submitAnswers(
   assessmentId: number,
   answers: AnswerPayload[],
-  goalSelection?: { option: "AGGRESSIVE" | "SYSTEM_PREDICTED"; time: string }
+  goalSelection?: { option: "AGGRESSIVE" | "SYSTEM_PREDICTED"; time: string },
+  goalConfirmation = false
 ): Promise<{
   saved: boolean;
   complete: boolean;
   navigation: Navigation | null;
   computedResponses: any;
-  validationErrors: Array<Record<string, any>>;
+  validationErrors: unknown[];
+  goalValidation: GoalValidation | null;
+  workoutAssignment: WorkoutAssignment | null;
 }> {
 
   // DEBUG: Convert Question 7 value to number
@@ -295,7 +312,8 @@ class AssessmentService {
   const response = await assessmentAPI.submitAnswers(
     assessmentId,
     convertedAnswers,
-    goalSelection
+    goalSelection,
+    goalConfirmation
   );
 
   const data = response.data;
@@ -306,6 +324,8 @@ class AssessmentService {
     navigation: data.navigation || null,
     computedResponses: data.computed_responses || {},
     validationErrors: Array.isArray(data.validation_errors) ? data.validation_errors : [],
+    goalValidation: data.goal_validation ?? null,
+    workoutAssignment: data.workout_assignment ?? null,
   };
 }
 

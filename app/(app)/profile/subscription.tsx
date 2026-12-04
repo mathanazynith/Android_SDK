@@ -1,20 +1,16 @@
 import { Alert } from '@/components/ThemedAlert';
 import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { BackHandler, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import RazorpayCheckout from 'react-native-razorpay';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RunningLoader } from '../../../components/common/RunningLoader';
 import { useTabZoomTransitionClose } from '../../../components/navigation/TabZoomTransition';
+import { getTabLaunchParams, launchFromView } from '../../../components/navigation/dashboardLaunchTransition';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { getBackendErrorMessage } from '../../../service/api';
-import { useAuth } from '../../../service/auth';
-import { subscriptionAPI, type SubscriptionPlan, type SubscriptionPricing, type UserSubscription } from '../../../src/services/subscriptionApi';
+import { isSubscriptionPurchaseBlocked, subscriptionAPI, type SubscriptionPlan, type SubscriptionPricing, type SubscriptionPlanListResponse, type UserSubscription } from '../../../src/services/subscriptionApi';
 
-// The backend blocks a new purchase while a mandate is authorized, even
-// before its first payment changes the status to active/trialing.
-const ACTIVE_STATUSES = new Set(['active', 'trialing', 'authenticated']);
 const intervalLabel = (count: number | null | undefined, unit: string | null | undefined) => {
   if (count == null || !unit) return '';
   const normalizedUnit = unit.trim().toLowerCase();
@@ -33,13 +29,14 @@ const formatPrice = (price: Pick<SubscriptionPricing, 'amount' | 'currency'>) =>
 export default function SubscriptionScreen() {
   const { colors, isDark } = useTheme();
   const closeTransition = useTabZoomTransitionClose();
-  const { user } = useAuth();
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [current, setCurrent] = useState<UserSubscription | null>(null);
+  const [trialEligible, setTrialEligible] = useState(false);
   const [selectedPricing, setSelectedPricing] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const purchaseButtonRefs = useRef(new Map<number, View>());
 
   const loadData = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
@@ -49,7 +46,7 @@ export default function SubscriptionScreen() {
         subscriptionAPI.getPlans(),
         subscriptionAPI.getCurrent(),
       ]);
-      const data = plansResponse.data as SubscriptionPlan[] | { results?: SubscriptionPlan[] };
+      const data = plansResponse.data as SubscriptionPlanListResponse;
       const activePlans = (Array.isArray(data) ? data : data?.results ?? [])
         .filter(plan => plan.status === 'active')
         .map(plan => ({ ...plan, pricing: (plan.pricing || []).filter(price => price.is_active), features: (plan.features || []).filter(feature => feature.is_active) }));
@@ -62,6 +59,7 @@ export default function SubscriptionScreen() {
         return next;
       });
       setCurrent(currentResponse.data.subscription);
+      setTrialEligible(currentResponse.data.trial_eligible);
     } catch (loadError) {
       setError(getBackendErrorMessage(loadError, 'Unable to load subscription details.'));
     } finally {
@@ -88,7 +86,7 @@ export default function SubscriptionScreen() {
     return () => subscription.remove();
   }, [handleClose]));
 
-  const currentIsActive = Boolean(current && ACTIVE_STATUSES.has(current.status));
+  const currentIsActive = isSubscriptionPurchaseBlocked(current);
   const currentStatus = current?.status.trim().toLowerCase().replaceAll('_', ' ') ?? '';
   const currentStatusTone = currentStatus === 'pending'
     ? 'pending'
@@ -116,7 +114,7 @@ export default function SubscriptionScreen() {
         iconBackgroundColor: colors.selected,
       };
 
-  const purchase = async (plan: SubscriptionPlan) => {
+  const purchase = (plan: SubscriptionPlan) => {
     const pricingId = selectedPricing[plan.id];
     if (!pricingId) {
       Alert.alert('Unavailable', 'This plan has no active price at the moment.');
@@ -126,76 +124,16 @@ export default function SubscriptionScreen() {
       Alert.alert('Current plan', 'Cancel your current subscription before selecting another plan.');
       return;
     }
-    setBusy(true);
-    try {
-      const created = (await subscriptionAPI.create(plan.id, pricingId)).data;
-      const recurringSubscriptionId = created.checkout.mode === 'subscription'
-        ? created.checkout.subscription_id || created.checkout.subscription?.id
-        : undefined;
-      if (created.checkout.mode === 'subscription' && !recurringSubscriptionId) {
-        throw new Error('The backend did not return a Razorpay subscription ID.');
-      }
-      const price = plan.pricing.find(item => item.id === pricingId);
-      const prefill = {
-        name: user?.username || '',
-        email: user?.email || '',
-        contact: user?.phone_number || '',
-      };
-      const common = {
-        key: created.razorpay_key_id,
-        name: 'ZYRun',
-        description: `${plan.name} subscription`,
-        prefill,
-        theme: { color: '#22C55E' },
-      };
-      const checkoutResult = created.checkout.mode === 'payment'
-        ? await RazorpayCheckout.open({
-            ...common,
-            currency: created.checkout.order.currency || price?.currency,
-            amount: String(created.checkout.order.amount),
-            order_id: created.checkout.order.id,
-          })
-        : await RazorpayCheckout.open({
-            ...common,
-            subscription_id: recurringSubscriptionId!,
-          });
-
-      const signature = checkoutResult.razorpay_signature;
-      const paymentId = checkoutResult.razorpay_payment_id;
-      if (!signature || !paymentId) throw new Error('Checkout did not return the payment verification details.');
-      if (created.checkout.mode === 'payment') {
-        await subscriptionAPI.verify({
-          razorpay_order_id: created.checkout.order.id,
-          razorpay_payment_id: paymentId,
-          razorpay_signature: signature,
-        });
-      } else {
-        await subscriptionAPI.verify({
-          razorpay_subscription_id: recurringSubscriptionId!,
-          razorpay_payment_id: paymentId,
-          razorpay_signature: signature,
-        });
-      }
-      await loadData(false);
-      Alert.alert('Payment verified', 'Your subscription status has been updated.');
-    } catch (purchaseError) {
-      await loadData(false);
-      const checkoutError = purchaseError as { code?: number | string; description?: string; reason?: string; message?: string };
-      const errorText = [checkoutError?.description, checkoutError?.reason, checkoutError?.message]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      const wasCancelled = String(checkoutError?.code) === '2'
-        || /cancel(?:led|ed)?|user closed|user exited/.test(errorText);
-
-      if (wasCancelled) {
-        Alert.alert('Payment canceled', 'You haven’t been charged. You can try again whenever you’re ready.');
-      } else {
-        Alert.alert('Payment failed', getBackendErrorMessage(purchaseError, 'Payment could not be completed. Please try again.'));
-      }
-    } finally {
-      setBusy(false);
-    }
+    launchFromView(purchaseButtonRefs.current.get(plan.id) ?? null, origin => {
+      router.push({
+        pathname: '/(app)/profile-subscription-checkout',
+        params: {
+          planId: String(plan.id),
+          pricingId: String(pricingId),
+          ...getTabLaunchParams(origin),
+        },
+      });
+    });
   };
 
   const cancelSubscription = () => {
@@ -226,7 +164,22 @@ export default function SubscriptionScreen() {
     finally { setBusy(false); }
   };
 
+  const resumeSubscription = async () => {
+    if (!current) return;
+    setBusy(true);
+    try {
+      await subscriptionAPI.resume(current.id);
+      await loadData(false);
+      Alert.alert('Subscription resumed', 'Automatic renewal has been restored.');
+    } catch (resumeError) {
+      Alert.alert('Could not resume', getBackendErrorMessage(resumeError, 'Please try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const surface = { backgroundColor: colors.surface, borderColor: colors.border };
+  const canResume = Boolean(currentIsActive && current?.cancel_at_period_end && !current?.provider_cancel_scheduled_at);
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.safeArea, { backgroundColor: colors.background }]}>
@@ -259,19 +212,22 @@ export default function SubscriptionScreen() {
               <View style={styles.currentHeading}>
                 <View style={[styles.currentIcon, { backgroundColor: currentCardTone.iconBackgroundColor }]}><Feather name="award" size={20} color={currentCardTone.accentColor} /></View>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.eyebrow, { color: colors.textSecondary }]}>YOUR SUBSCRIPTION</Text>
+                  <Text style={[styles.eyebrow, { color: colors.textSecondary }]}>
+                    {currentIsActive ? 'YOUR SUBSCRIPTION' : currentStatus === 'pending' ? 'PAYMENT PENDING' : 'RECENT SUBSCRIPTION'}
+                  </Text>
               <Text style={[styles.planTitle, { color: colors.text }]}>{current.plan_name_snapshot || plans.find(plan => plan.id === current.plan)?.name || 'Previous plan'}</Text>
                 </View>
                 <Text style={[styles.status, { color: currentCardTone.accentColor, backgroundColor: currentCardTone.iconBackgroundColor }]}>{current.status.replaceAll('_', ' ')}</Text>
               </View>
-              <Text style={[styles.currentPrice, { color: colors.text }]}>{formatPrice({ amount: current.amount, currency: current.currency })}<Text style={[styles.period, { color: colors.textSecondary }]}>{intervalLabel(current.billing_interval, current.billing_interval_unit)}</Text></Text>
+              <Text style={[styles.currentPrice, { color: colors.text }]}>{formatPrice({ amount: current.amount, currency: current.currency })}<Text style={[styles.period, { color: colors.textSecondary }]}>{current.is_recurring ? intervalLabel(current.duration_months, 'month') : ''}</Text></Text>
               {current.trial_ends_at ? <Text style={[styles.meta, { color: colors.textSecondary }]}>Trial ends {formatDate(current.trial_ends_at)}</Text> : null}
               {current.next_billing_at ? <Text style={[styles.meta, { color: colors.textSecondary }]}>Next billing {formatDate(current.next_billing_at)}</Text> : null}
               {current.current_period_end ? <Text style={[styles.meta, { color: colors.textSecondary }]}>Access through {formatDate(current.current_period_end)}</Text> : null}
               <View style={styles.actionRow}>
-                {currentIsActive && current.status !== 'paused' ? <TouchableOpacity disabled={busy} style={[styles.secondaryButton, styles.equalAction, { borderColor: '#EF4444' }]} onPress={cancelSubscription}><Text style={[styles.secondaryText, { color: '#DC2626' }]}>Cancel Plan</Text></TouchableOpacity> : null}
+                {canResume ? <TouchableOpacity disabled={busy} style={[styles.secondaryButton, styles.equalAction, { borderColor: colors.primary }]} onPress={() => void resumeSubscription()}><Text style={[styles.secondaryText, { color: colors.primary }]}>Resume Plan</Text></TouchableOpacity> : currentIsActive && current.status !== 'paused' && !current.cancel_at_period_end ? <TouchableOpacity disabled={busy} style={[styles.secondaryButton, styles.equalAction, { borderColor: '#EF4444' }]} onPress={cancelSubscription}><Text style={[styles.secondaryText, { color: '#DC2626' }]}>Cancel Plan</Text></TouchableOpacity> : null}
                 {current.payment_status === 'paid' || currentIsActive ? <TouchableOpacity disabled={busy} style={[styles.secondaryButton, styles.equalAction, { borderColor: colors.primary }]} onPress={() => void downloadInvoice()}><Feather name="download" size={15} color={colors.primary} /><Text style={[styles.secondaryText, { color: colors.text }]}>Invoice PDF</Text></TouchableOpacity> : null}
               </View>
+              {current.cancel_at_period_end && current.provider_cancel_scheduled_at ? <Text style={[styles.meta, { color: colors.textSecondary }]}>Cancellation has already been sent to the payment provider.</Text> : null}
             </View>
           ) : null}
 
@@ -284,6 +240,9 @@ export default function SubscriptionScreen() {
             const pricing = plan.pricing;
             const selected = pricing.find(item => item.id === selectedPricing[plan.id]);
             const hasMultiplePrices = pricing.length > 1;
+            const billingPeriod = plan.is_recurring
+              ? intervalLabel(plan.duration_months, 'month')
+              : '';
             return (
               <View key={plan.id} style={[styles.planCard, surface]}>
                 <View style={styles.planTop}>
@@ -291,26 +250,34 @@ export default function SubscriptionScreen() {
                     <Text style={[styles.planTitle, { color: colors.text }]}>{plan.name}</Text>
                     {!!plan.description && <Text style={[styles.description, { color: colors.textSecondary }]}>{plan.description}</Text>}
                   </View>
-                  {plan.trial_days > 0 ? <Text style={[styles.trialPill, { color: colors.primary, backgroundColor: colors.selected }]}>{plan.trial_days} day trial</Text> : null}
+                  {plan.is_recurring && plan.trial_days > 0 && trialEligible ? <Text style={[styles.trialPill, { color: colors.primary, backgroundColor: colors.selected }]}>{plan.trial_days} day trial</Text> : null}
                 </View>
-                {selected ? <Text style={[styles.price, { color: colors.text }]}>{formatPrice(selected)}<Text style={[styles.period, { color: colors.textSecondary }]}>{intervalLabel(selected.billing_interval, selected.billing_interval_unit)}</Text></Text> : <Text style={[styles.meta, { color: colors.textSecondary }]}>Pricing unavailable</Text>}
+                {selected ? <Text style={[styles.price, { color: colors.text }]}>{formatPrice(selected)}<Text style={[styles.period, { color: colors.textSecondary }]}>{billingPeriod}</Text></Text> : <Text style={[styles.meta, { color: colors.textSecondary }]}>Pricing unavailable</Text>}
 
                 {hasMultiplePrices ? <View style={styles.priceOptions}>{pricing.map(item => {
                   const active = selectedPricing[plan.id] === item.id;
                   return <TouchableOpacity key={item.id} onPress={() => setSelectedPricing(old => ({ ...old, [plan.id]: item.id }))} style={[styles.priceOption, { borderColor: active ? colors.primary : colors.border, backgroundColor: active ? colors.selected : colors.surfaceRaised }]} accessibilityRole="radio" accessibilityState={{ selected: active }}>
                     <Text style={[styles.priceOptionText, { color: colors.text }]}>{formatPrice(item)}</Text>
-                    <Text style={[styles.priceOptionSub, { color: colors.textSecondary }]}>{intervalLabel(item.billing_interval, item.billing_interval_unit)}</Text>
+                    <Text style={[styles.priceOptionSub, { color: colors.textSecondary }]}>{plan.is_recurring ? `${plan.duration_months} ${plan.duration_months === 1 ? 'month' : 'months'}` : 'One-time'}</Text>
                   </TouchableOpacity>;
                 })}</View> : null}
 
                 {plan.features.length ? <View style={styles.features}>{plan.features.map(feature => <View key={feature.id} style={styles.featureRow}><Feather name="check-circle" size={15} color={colors.primary} /><Text style={[styles.featureText, { color: colors.textSecondary }]}>{feature.text}</Text></View>)}</View> : null}
                 {plan.is_recurring
-                  ? <Text style={[styles.terms, { color: colors.textTertiary }]}>{plan.trial_days > 0
-                      ? `This recurring plan starts with a ${plan.trial_days}-day trial. Checkout will ask you to authorize future recurring payments; the first debit is scheduled after the trial.`
-                      : 'This plan renews automatically at the displayed interval. Checkout will ask you to authorize recurring payments.'}</Text>
+                  ? <Text style={[styles.terms, { color: colors.textTertiary }]}>{plan.trial_days > 0 && trialEligible
+                      ? `An account-eligible ${plan.trial_days}-day trial is available. Billing repeats every ${plan.duration_months} ${plan.duration_months === 1 ? 'month' : 'months'} with a ${plan.expiry_years}-year maximum term; checkout will confirm eligibility and payment terms.`
+                      : `This plan bills every ${plan.duration_months} ${plan.duration_months === 1 ? 'month' : 'months'} and has a ${plan.expiry_years}-year maximum term. Checkout will confirm the amount and recurring payment terms.`}</Text>
                   : <Text style={[styles.terms, { color: colors.textTertiary }]}>This plan is charged once at checkout.</Text>}
-                <TouchableOpacity disabled={!selected || busy || currentIsActive} onPress={() => void purchase(plan)} style={[styles.primaryButton, { backgroundColor: colors.primary, opacity: !selected || busy || currentIsActive ? 0.55 : 1 }]}>
-                  {busy ? <RunningLoader size={18} fillColor={colors.primaryText} /> : <><Text style={[styles.primaryText, { color: colors.primaryText }]}>{currentIsActive ? 'Cancel current plan to switch' : plan.trial_days > 0 ? `Start ${plan.trial_days}-day free trial` : plan.is_recurring ? 'Subscribe' : 'Buy plan'}</Text><Feather name="arrow-up-right" size={18} color={colors.primaryText} /></>}
+                <TouchableOpacity
+                  ref={view => {
+                    if (view) purchaseButtonRefs.current.set(plan.id, view);
+                    else purchaseButtonRefs.current.delete(plan.id);
+                  }}
+                  disabled={!selected || busy || currentIsActive}
+                  onPress={() => purchase(plan)}
+                  style={[styles.primaryButton, { backgroundColor: colors.primary, opacity: !selected || busy || currentIsActive ? 0.55 : 1 }]}
+                >
+                  {busy ? <RunningLoader size={18} fillColor={colors.primaryText} /> : <><Text style={[styles.primaryText, { color: colors.primaryText }]}>{currentIsActive ? 'Cancel current plan to switch' : plan.is_recurring && plan.trial_days > 0 && trialEligible ? `Review ${plan.trial_days}-day trial` : plan.is_recurring ? 'Review subscription' : 'Review plan'}</Text><Feather name="arrow-up-right" size={18} color={colors.primaryText} /></>}
                 </TouchableOpacity>
               </View>
             );

@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import api, { API_BASE_URL } from '../../service/api';
 import { storage } from '../../service/storage';
+import { normalizeSubscriptionBilling } from '../utils/subscriptionBilling';
 
 export type SubscriptionPricing = {
   id: number;
@@ -10,6 +11,7 @@ export type SubscriptionPricing = {
   currency: string;
   billing_interval: number;
   billing_interval_unit: 'month' | 'year' | string;
+  billing_interval_label?: string;
   is_active: boolean;
   razorpay_plan_id: string | null;
   created_at: string;
@@ -20,6 +22,8 @@ export type SubscriptionFeature = {
   id: number;
   plan: number;
   text: string;
+  feature_key: string;
+  paywall: boolean;
   display_order: number;
   is_active: boolean;
   created_at: string;
@@ -34,10 +38,13 @@ export type SubscriptionPlan = {
   trial_days: number;
   billing_interval: number;
   billing_interval_unit: string;
+  billing_interval_label?: string;
   duration_months: number;
+  expiry_years: number;
   cancellation_allowed: boolean;
   is_recurring: boolean;
   status: string;
+  display_order: number;
   pricing: SubscriptionPricing[];
   features: SubscriptionFeature[];
   created_at: string;
@@ -51,12 +58,22 @@ export type UserSubscription = {
   status: string;
   payment_status: string;
   amount: string | number;
+  billing_email: string;
+  gst_registered: boolean;
+  gst_company_name: string;
+  gstin: string;
+  billing_address: string;
+  billing_state_code: string;
+  billing_postal_code: string;
   currency: string;
   billing_interval: number;
   billing_interval_unit: string;
+  duration_months: number;
   trial_days: number;
   is_recurring: boolean;
   auto_renew: boolean;
+  cancel_at_period_end: boolean;
+  provider_cancel_scheduled_at: string | null;
   plan_name_snapshot: string;
   plan_slug_snapshot: string;
   started_at: string | null;
@@ -93,19 +110,95 @@ export type CreateSubscriptionResponse = {
   razorpay_key_id: string;
 };
 
+export type SubscriptionPlanListResponse =
+  | SubscriptionPlan[]
+  | { results?: SubscriptionPlan[] };
+
+export type SubscriptionCurrentResponse = {
+  subscription: UserSubscription | null;
+  developer_access: boolean;
+  trial_eligible: boolean;
+  user_email: string;
+  allow_immediate_cancellation: boolean;
+};
+
+export type GSTState = {
+  code: string;
+  name: string;
+};
+
+export type SubscriptionBillingDetails = {
+  billing_email: string;
+  gst_registered: boolean;
+  gst_declaration_accepted: boolean;
+  gst_company_name: string;
+  gstin: string;
+  billing_address: string;
+  billing_state_code: string;
+  billing_postal_code: string;
+};
+
+export type SubscriptionCheckoutValidation = {
+  gst_validation: 'format_only' | string;
+  gst_validation_notice: string;
+  plan_name: string;
+  currency: string;
+  tax: {
+    taxable_amount: string;
+    cgst: string;
+    sgst: string;
+    igst: string;
+    tax_type: 'intra_state' | 'inter_state' | string;
+    total: string;
+  };
+};
+
+export const isSubscriptionPurchaseBlocked = (
+  subscription: Pick<UserSubscription, 'status'> | null | undefined,
+) => Boolean(
+  subscription && ['active', 'trialing', 'authenticated'].includes(subscription.status),
+);
+
 export const subscriptionAPI = {
-  getPlans: () => api.get<SubscriptionPlan[]>('/subscriptions/plans/'),
-  getCurrent: () => api.get<{ subscription: UserSubscription | null }>('/subscriptions/current-subscription-plan/'),
-  create: (planId: number, pricingId: number) =>
+  getPlans: () => api.get<SubscriptionPlanListResponse>('/subscriptions/plans/'),
+  getCurrent: () => api.get<SubscriptionCurrentResponse>('/subscriptions/current-subscription-plan/'),
+  getGSTStates: () => api.get<GSTState[]>('/subscriptions/gst-states/'),
+  getGSTConfirmation: () =>
+    api.get<{ gst_confirmation_text: string }>('/subscriptions/gst-confirmation/'),
+  validateCheckout: (
+    planId: number,
+    pricingId: number,
+    billing: SubscriptionBillingDetails,
+  ) =>
+    api.post<SubscriptionCheckoutValidation>('/subscriptions/checkout/validate/', {
+      plan_id: planId,
+      pricing_id: pricingId,
+      ...normalizeSubscriptionBilling(billing),
+    }),
+  create: (
+    planId: number,
+    pricingId: number,
+    billing: SubscriptionBillingDetails,
+  ) =>
     api.post<CreateSubscriptionResponse>('/subscriptions/create/', {
       plan_id: planId,
       pricing_id: pricingId,
+      ...normalizeSubscriptionBilling(billing),
     }),
-  verify: (payload:
-    | { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }
-    | { razorpay_subscription_id: string; razorpay_payment_id: string; razorpay_signature: string }) =>
+  verify: (payload: {
+    razorpay_subscription_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }) =>
     api.post<{ subscription: UserSubscription }>('/subscriptions/verify/', payload),
+  verifyOneTime: (payload: {
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }) =>
+    api.post<{ subscription: UserSubscription }>('/subscriptions/verify-one-time/', payload),
   cancel: (id: number) => api.post<{ subscription: UserSubscription }>(`/subscriptions/${id}/cancel/`),
+  resume: (id: number) => api.post<{ subscription: UserSubscription }>(`/subscriptions/${id}/resume/`),
   downloadInvoice: async () => {
     const token = await storage.getItem(storage.KEYS.ACCESS_TOKEN);
     const directory = FileSystem.cacheDirectory;

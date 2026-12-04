@@ -8,12 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { getBackendErrorMessage } from "../service/api";
+import { Alert } from "react-native";
+import { assessmentAPI, getBackendErrorMessage } from "../service/api";
 import { useAuth } from "../service/auth";
 import type {
   AnswerPayload,
+  GoalValidation,
   Navigation,
   Question,
+  WorkoutAssignment,
 } from "../service/questionnaire/questionnaireService";
 import { assessmentService } from "../service/questionnaire/questionnaireService";
 import { storage } from "../service/storage";
@@ -47,23 +50,30 @@ interface PageState {
 }
 
 type BackendValidationPayload = {
-  validation_errors?: Array<{
+  validation_errors?: unknown[];
+  goal_validation?: GoalValidation | null;
+};
+
+type BackendQuestionValidationError = {
+  target_question?: string;
+  question_slug?: string;
+  question?: string;
+  slug?: string;
+  message?: string;
+  error?: string;
+  detail?: string;
+  metadata?: {
     target_question?: string;
+    targetQuestion?: string;
     question_slug?: string;
     question?: string;
     slug?: string;
-    message?: string;
-    error?: string;
-    detail?: string;
-    metadata?: {
-      target_question?: string;
-      targetQuestion?: string;
-      question_slug?: string;
-      question?: string;
-      slug?: string;
-    };
-  }>;
+  };
 };
+
+const isBackendQuestionValidationError = (
+  item: unknown,
+): item is BackendQuestionValidationError => Boolean(item && typeof item === "object");
 
 const extractQuestionValidationErrors = (
   payload: BackendValidationPayload | null | undefined
@@ -73,6 +83,7 @@ const extractQuestionValidationErrors = (
   if (!payload || !Array.isArray(payload.validation_errors)) return result;
 
   for (const item of payload.validation_errors) {
+    if (!isBackendQuestionValidationError(item)) continue;
     const questionKey =
       item?.target_question ??
       item?.metadata?.target_question ??
@@ -97,7 +108,11 @@ const extractQuestionValidationErrors = (
 
 const getBackendValidationMessage = (payload: BackendValidationPayload | null | undefined) =>
   payload?.validation_errors
-    ?.map((item) => String(item?.message ?? item?.error ?? item?.detail ?? "").trim())
+    ?.map((item) => typeof item === "string"
+      ? item.trim()
+      : isBackendQuestionValidationError(item)
+        ? String(item.message ?? item.error ?? item.detail ?? "").trim()
+        : "")
     .find(Boolean) ?? null;
 
 interface QuestionnaireContextType {
@@ -121,9 +136,11 @@ interface QuestionnaireContextType {
   completedPlanCheckAssessmentId: number | null;
   isWorkoutPlanLoaded: boolean;
   workoutPlanError: string | null;
+  workoutAssignment: WorkoutAssignment | null;
   isWorkoutPlanRetryable: boolean;
   isWorkoutPlanLoading: boolean;
   fetchWorkoutPlan: (force?: boolean) => Promise<CurrentWorkoutPlan | null>;
+  retryWorkoutPlanGeneration: () => Promise<CurrentWorkoutPlan | null>;
   endWorkoutPlan: (reason: string) => Promise<void>;
   canGoBack: boolean;
   loadQuestions: () => Promise<boolean>;
@@ -167,6 +184,7 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
   const [assessmentResultLoaded, setAssessmentResultLoaded] = useState(false);
   const [isAssessmentResultLoading, setIsAssessmentResultLoading] = useState(false);
   const [workoutPlan, setWorkoutPlan] = useState<CurrentWorkoutPlan | null>(null);
+  const [workoutAssignment, setWorkoutAssignment] = useState<WorkoutAssignment | null>(null);
   const workoutPlanRef = useRef(workoutPlan);
   const [completedPlanCheckAssessmentId, setCompletedPlanCheckAssessmentId] = useState<number | null>(null);
   const [isWorkoutPlanLoaded, setIsWorkoutPlanLoaded] = useState(false);
@@ -310,6 +328,7 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
     setIsAssessmentResultLoading(false);
     workoutPlanRef.current = null;
     setWorkoutPlan(null);
+    setWorkoutAssignment(null);
     setCompletedPlanCheckAssessmentId(null);
     setIsWorkoutPlanLoaded(false);
     setWorkoutPlanError(null);
@@ -427,10 +446,63 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
     return request;
   }, []);
 
+  const retryWorkoutPlanGeneration = useCallback(async () => {
+    if (!assessmentId || !isComplete) return null;
+
+    setIsWorkoutPlanLoading(true);
+    setWorkoutPlanError(null);
+    setIsWorkoutPlanRetryable(false);
+    try {
+      const response = await assessmentAPI.savePlan(assessmentId);
+      const data = response.data as {
+        workout_assignment?: WorkoutAssignment;
+      };
+      const assignment = data?.workout_assignment ?? { status: "generated" };
+      setWorkoutAssignment(assignment);
+
+      const plan = await fetchWorkoutPlan(true);
+      if (!plan && assignment.status?.toLowerCase() === "generated") {
+        setWorkoutPlanError("Your plan was generated, but could not be loaded yet. Please try again.");
+        setIsWorkoutPlanRetryable(true);
+      } else if (!plan && assignment.status?.toLowerCase() === "failed") {
+        setWorkoutPlanError(assignment.reason || "The backend could not generate a plan for these answers.");
+      }
+      return plan;
+    } catch (error: any) {
+      const status = error?.response?.status;
+      const data = error?.response?.data;
+      const assignment = data?.workout_assignment as WorkoutAssignment | undefined;
+      const requiresSubscription = status === 403
+        || assignment?.requires_subscription === true;
+
+      setWorkoutAssignment(requiresSubscription
+        ? {
+            ...assignment,
+            status: assignment?.status ?? "pending",
+            reason: assignment?.reason
+              || "A workout-plan subscription is required to generate your plan.",
+            requires_subscription: true,
+            paywall: data,
+          }
+        : assignment ?? workoutAssignment);
+      setWorkoutPlanError(
+        requiresSubscription
+          ? "A workout-plan subscription is required to generate your plan."
+          : getBackendErrorMessage(error, "Unable to generate your workout plan. Please try again.")
+      );
+      setIsWorkoutPlanLoaded(true);
+      setIsWorkoutPlanRetryable(isRetryableWorkoutPlanError(error));
+      return null;
+    } finally {
+      setIsWorkoutPlanLoading(false);
+    }
+  }, [assessmentId, fetchWorkoutPlan, isComplete, workoutAssignment]);
+
   const endWorkoutPlan = useCallback(async (reason: string) => {
     const clearEndedPlanState = async () => {
       workoutPlanRef.current = null;
       setWorkoutPlan(null);
+      setWorkoutAssignment(null);
       setAssessmentResult(null);
       setAssessmentResultLoaded(false);
       setAssessmentId(null);
@@ -626,6 +698,7 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
       setAssessmentResultLoaded(false);
       workoutPlanRef.current = null;
       setWorkoutPlan(null);
+      setWorkoutAssignment(null);
       setCompletedPlanCheckAssessmentId(null);
       setIsWorkoutPlanLoaded(false);
       setWorkoutPlanError(null);
@@ -886,7 +959,7 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
   // ------------------------------------------------------------------
 
   // Go to next page - NO CACHING, NO CLEARING
-  const goToNext = async () => {
+  const goToNext = async (goalConfirmed = false) => {
     if (!assessmentId || !currentNavigation) return;
 
     try {
@@ -925,7 +998,31 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
         );
         if (timeAnswer) timeAnswer.value = goalSelection.time;
       }
-      const result = await assessmentService.submitAnswers(assessmentId, payload, goalSelection);
+      const result = await assessmentService.submitAnswers(
+        assessmentId,
+        payload,
+        goalSelection,
+        goalConfirmed,
+      );
+
+      if (
+        result.goalValidation?.code === "GOAL_CONFIRMATION_REQUIRED"
+        && !goalConfirmed
+      ) {
+        const message = getBackendValidationMessage({
+          validation_errors: result.validationErrors as BackendValidationPayload["validation_errors"],
+        }) || result.goalValidation.message
+          || "The backend recommends a base-building phase before this goal. Do you want to continue?";
+        Alert.alert(
+          "Confirm your training sequence",
+          message,
+          [
+            { text: "Review answers", style: "cancel" },
+            { text: "Confirm and continue", onPress: () => { void goToNext(true); } },
+          ],
+        );
+        return;
+      }
 
       // Some backend deployments return validation failures with HTTP 200.
       // Treat the body as authoritative and keep the current page in that case.
@@ -939,7 +1036,7 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (isFinalPageSubmission) setCompletedPlanCheckAssessmentId(null);
+      if (result.complete || isFinalPageSubmission) setCompletedPlanCheckAssessmentId(null);
 
       // Save current navigation to history only on successful submit
       if (previousNavigation) {
@@ -952,8 +1049,12 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
       }
       const cachedForwardPage = forwardNavigationHistory.current.at(-1);
       let nextNavigation = result.navigation;
-      let assessmentComplete = isFinalPageSubmission && (result.complete || !result.navigation);
-      if (cachedForwardPage && cachedForwardPage.navigation.page_no > previousNavigation.page_no) {
+      let assessmentComplete = result.complete || (isFinalPageSubmission && !result.navigation);
+      if (
+        !result.complete
+        && cachedForwardPage
+        && cachedForwardPage.navigation.page_no > previousNavigation.page_no
+      ) {
         if (!result.navigation || result.navigation.page_no <= previousNavigation.page_no) {
           nextNavigation = cachedForwardPage.navigation;
           forwardNavigationHistory.current.pop();
@@ -964,14 +1065,34 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
         }
         assessmentComplete = false;
       }
+      if (assessmentComplete) forwardNavigationHistory.current = [];
       // Keep the final submitted page visible when completion has no next page.
       setCurrentNavigation(nextNavigation ?? (assessmentComplete ? previousNavigation : null));
       setComputedResponses(result.computedResponses);
+      setWorkoutAssignment(assessmentComplete ? result.workoutAssignment : null);
       setIsComplete(assessmentComplete);
 
       // Answers remain in allAnswers - no clearing!
 
     } catch (err: any) {
+      const backendPayload = err?.response?.data as BackendValidationPayload | undefined;
+      if (
+        backendPayload?.goal_validation?.code === "GOAL_CONFIRMATION_REQUIRED"
+        && !goalConfirmed
+      ) {
+        const message = getBackendValidationMessage(backendPayload)
+          || backendPayload.goal_validation.message
+          || "The backend recommends a base-building phase before this goal. Do you want to continue?";
+        Alert.alert(
+          "Confirm your training sequence",
+          message,
+          [
+            { text: "Review answers", style: "cancel" },
+            { text: "Confirm and continue", onPress: () => { void goToNext(true); } },
+          ],
+        );
+        return;
+      }
       if (isAssessmentAlreadyCompleteError(err)) {
         setValidationErrors({});
         const reopened = await startAssessmentWithAnswers(
@@ -988,7 +1109,6 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const backendPayload = err?.response?.data as BackendValidationPayload | undefined;
       const fieldErrors = extractQuestionValidationErrors(backendPayload);
       setValidationErrors(fieldErrors);
       const hasBackendValidationErrors = Boolean(backendPayload?.validation_errors?.length);
@@ -1071,12 +1191,14 @@ export function QuestionnaireProvider({ children }: { children: ReactNode }) {
         isAssessmentResultLoading,
         fetchAssessmentResult,
         workoutPlan,
+        workoutAssignment,
         completedPlanCheckAssessmentId,
         isWorkoutPlanLoaded,
         workoutPlanError,
         isWorkoutPlanRetryable,
         isWorkoutPlanLoading,
         fetchWorkoutPlan,
+        retryWorkoutPlanGeneration,
         endWorkoutPlan,
         canGoBack,
         loadQuestions,
