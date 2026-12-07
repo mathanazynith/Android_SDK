@@ -76,6 +76,9 @@ const MODERATION_ACTION_CLOSE_DURATION = 340;
 const MODERATION_ACTION_CLOSE_OPACITY_DURATION = 260;
 const MODERATION_OPEN_EASING = Easing.bezier(0.22, 1, 0.36, 1);
 const MODERATION_CLOSE_EASING = Easing.bezier(0.4, 0, 0.8, 0.2);
+// Keep the last feed page available when returning to this tab in the same app session.
+// Entries are separated by account and refreshed from the server on focus.
+const feedSessionCache = new Map<string, SocialPost[]>();
 
 type FeedAnchor = { x: number; y: number; width: number; height: number; anchorId?: string };
 type ModerationTarget = {
@@ -147,6 +150,7 @@ export default function SocialScreen() {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { user } = useAuth();
+  const feedCacheKey = user?.id == null ? null : String(user.id);
   const distanceUnit = user?.profile?.distance_unit;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const {
@@ -164,12 +168,14 @@ export default function SocialScreen() {
     notificationParentCommentId?: string;
     notificationTarget?: string;
   }>();
-  const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [posts, setPosts] = useState<SocialPost[]>(() => (
+    feedCacheKey ? feedSessionCache.get(feedCacheKey) ?? [] : []
+  ));
   const [myPosts, setMyPosts] = useState<SocialPost[]>([]);
   const [myPostsVisible, setMyPostsVisible] = useState(false);
   const [myPostsLoading, setMyPostsLoading] = useState(false);
   const [myPostsError, setMyPostsError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !feedCacheKey || !feedSessionCache.has(feedCacheKey));
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [likingPostIds, setLikingPostIds] = useState<Set<number>>(() => new Set());
@@ -746,7 +752,7 @@ export default function SocialScreen() {
 
   const loadFeed = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!feedCacheKey || !feedSessionCache.has(feedCacheKey)) setLoading(true);
     setLoadError(null);
     try {
       const response = await socialAPI.getFeed();
@@ -766,6 +772,7 @@ export default function SocialScreen() {
       } else {
         setPosts(feedPosts);
       }
+      if (feedCacheKey) feedSessionCache.set(feedCacheKey, feedPosts);
     } catch (error) {
       const message = getBackendErrorMessage(error, "Unable to load the Connections feed.");
       setLoadError(message);
@@ -774,7 +781,12 @@ export default function SocialScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [blockedIds]);
+  }, [blockedIds, feedCacheKey]);
+
+  useEffect(() => {
+    setPosts(feedCacheKey ? feedSessionCache.get(feedCacheKey) ?? [] : []);
+    setLoading(Boolean(feedCacheKey && !feedSessionCache.has(feedCacheKey)));
+  }, [feedCacheKey]);
 
   const loadMyPosts = useCallback(async () => {
     setMyPostsLoading(true);
