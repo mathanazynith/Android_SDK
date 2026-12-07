@@ -137,6 +137,61 @@ const getSocialNotificationKind = (
   return null;
 };
 
+export interface NotificationSocialTarget {
+  postId: number;
+  commentId: number | null;
+  parentCommentId: number | null;
+  target: 'comments' | 'feed';
+}
+
+export const getNotificationSocialTarget = (
+  rawType: unknown,
+  data: Record<string, unknown> = {},
+): NotificationSocialTarget | null => {
+  const socialKind = getSocialNotificationKind(normalizeNotificationType(rawType), data);
+  if (
+    socialKind !== 'comment'
+    && socialKind !== 'comment_like'
+    && socialKind !== 'like'
+    && socialKind !== 'mention'
+    && socialKind !== 'share'
+  ) {
+    return null;
+  }
+
+  const postId = getIdFromPayload(data, [
+    'post_id',
+    'postId',
+    'social_post_id',
+    'socialPostId',
+    'target_post_id',
+    'targetPostId',
+  ]);
+  if (postId === null) return null;
+
+  const commentId = getIdFromPayload(data, [
+    'comment_id',
+    'commentId',
+    'social_comment_id',
+    'socialCommentId',
+    'target_comment_id',
+    'targetCommentId',
+  ]);
+  const parentCommentId = getIdFromPayload(data, [
+    'parent_id',
+    'parentId',
+    'parent_comment_id',
+    'parentCommentId',
+  ]);
+  const target = socialKind === 'comment'
+    || socialKind === 'comment_like'
+    || (socialKind === 'mention' && commentId !== null)
+    ? 'comments'
+    : 'feed';
+
+  return { postId, commentId, parentCommentId, target };
+};
+
 export const getNotificationDestination = (
   rawType: unknown,
   data: Record<string, unknown> = {},
@@ -166,47 +221,58 @@ export const getNotificationDestination = (
     return userId === null ? null : `/(app)/runner/${userId}`;
   }
 
-  if (
-    socialKind === 'comment'
-    || socialKind === 'comment_like'
-    || socialKind === 'like'
-    || socialKind === 'mention'
-    || socialKind === 'share'
-  ) {
-    const postId = getIdFromPayload(data, [
-      'post_id',
-      'postId',
-      'social_post_id',
-      'socialPostId',
-      'target_post_id',
-      'targetPostId',
-    ]);
-    if (postId === null) return null;
-
-    const commentId = getIdFromPayload(data, [
-      'comment_id',
-      'commentId',
-      'social_comment_id',
-      'socialCommentId',
-      'target_comment_id',
-      'targetCommentId',
-    ]);
-    const parentCommentId = getIdFromPayload(data, [
-      'parent_id',
-      'parentId',
-      'parent_comment_id',
-      'parentCommentId',
-    ]);
-    const target = socialKind === 'comment'
-      || socialKind === 'comment_like'
-      || (socialKind === 'mention' && commentId !== null)
-      ? 'comments'
-      : 'feed';
-    const commentParam = commentId === null ? '' : `&notificationCommentId=${commentId}`;
-    const parentCommentParam = parentCommentId === null
+  const socialTarget = getNotificationSocialTarget(rawType, data);
+  if (socialTarget) {
+    const commentParam = socialTarget.commentId === null
       ? ''
-      : `&notificationParentCommentId=${parentCommentId}`;
-    return `/(app)/social?notificationPostId=${postId}&notificationTarget=${target}${commentParam}${parentCommentParam}`;
+      : `&notificationCommentId=${socialTarget.commentId}`;
+    const parentCommentParam = socialTarget.parentCommentId === null
+      ? ''
+      : `&notificationParentCommentId=${socialTarget.parentCommentId}`;
+    const previewTitle = typeof data.title === 'string' ? data.title.trim().slice(0, 120) : '';
+    const previewMessageValue = [
+      data.comment_preview,
+      data.commentPreview,
+      data.comment_text,
+      data.commentText,
+      data.message,
+      data.body,
+    ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    const previewMessage = previewMessageValue?.trim().slice(0, 240) ?? '';
+    const previewPostValue = [
+      data.post_preview,
+      data.postPreview,
+      data.post_text,
+      data.postText,
+    ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    const previewPost = previewPostValue?.trim().slice(0, 240) ?? '';
+    const actorId = getIdFromPayload(
+      data,
+      ['actor_id', 'actorId', 'author_id', 'authorId'],
+      ['actor', 'author', 'sender'],
+    );
+    const actorObject = [data.actor, data.author, data.sender].find(
+      (value): value is Record<string, unknown> => typeof value === 'object' && value !== null,
+    );
+    const actorNameValue = [
+      data.actor_name,
+      data.actorName,
+      data.author_name,
+      data.authorName,
+      actorObject?.display_name,
+      actorObject?.full_name,
+      actorObject?.name,
+      actorObject?.username,
+    ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    const actorName = actorNameValue?.trim().slice(0, 80) ?? '';
+    const previewParams = [
+      previewTitle ? `&notificationPreviewTitle=${encodeURIComponent(previewTitle)}` : '',
+      previewMessage ? `&notificationPreviewMessage=${encodeURIComponent(previewMessage)}` : '',
+      previewPost ? `&notificationPreviewPost=${encodeURIComponent(previewPost)}` : '',
+      actorId === null ? '' : `&notificationActorId=${actorId}`,
+      actorName ? `&notificationActorName=${encodeURIComponent(actorName)}` : '',
+    ].join('');
+    return `/(app)/social?notificationPostId=${socialTarget.postId}&notificationTarget=${socialTarget.target}${commentParam}${parentCommentParam}${previewParams}`;
   }
 
   switch (type) {

@@ -26,10 +26,12 @@ import { useAuth } from '../../../service/auth';
 import {
   getLocallyDismissedNotificationIds,
   getNotificationDestination,
+  getNotificationSocialTarget,
   removeLocallyDismissedNotification,
   saveLocallyDismissedNotification,
   type AppNotification,
 } from '../../../service/notificationService';
+import { prefetchSocialNotification } from '../../../src/services/socialApi';
 
 const EMPTY_IDS = new Set<string>();
 const UNDO_WINDOW_MS = 5_000;
@@ -233,6 +235,18 @@ export default function NotificationsScreen() {
         console.warn('[Notifications] Mark read failed', requestError);
       });
     };
+
+    const prefetchNotification = (notification: AppNotification) => {
+      const target = getNotificationSocialTarget(notification.type, notification.data);
+      if (!target) return;
+      void prefetchSocialNotification(
+        target.postId,
+        target.commentId,
+        target.parentCommentId,
+      ).catch((error) => {
+        console.warn('[Notifications] Social notification prefetch failed', error);
+      });
+    };
   
     const handleMarkAllRead = async () => {
       setActionError(null);
@@ -374,6 +388,7 @@ export default function NotificationsScreen() {
                         onAccessibilityAction={({ nativeEvent }) => {
                           if (nativeEvent.actionName === 'dismiss') void dismissNotification(notification.id);
                         }}
+                        onPressIn={() => prefetchNotification(notification)}
                         onPress={() => void openNotification(notification)}
                         style={({ pressed }) => [
                           styles.notificationRow,

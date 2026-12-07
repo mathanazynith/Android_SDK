@@ -61,6 +61,7 @@ type TabButtonProps = {
   inactiveColor: string;
   iconSize: number;
   iconSlotSize: number;
+  activeIndicatorSize: number;
   labelFontSize: number;
   labelLineHeight: number;
   labelMarginTop: number;
@@ -75,6 +76,7 @@ const TabButton = memo(function TabButton({
   inactiveColor,
   iconSize,
   iconSlotSize,
+  activeIndicatorSize,
   labelFontSize,
   labelLineHeight,
   labelMarginTop,
@@ -107,6 +109,21 @@ const TabButton = memo(function TabButton({
     >
       <Animated.View style={[styles.tabContent, contentScaleStyle, active && styles.selectedTabContent]}>
         <View style={[styles.iconSlot, { width: iconSlotSize, height: iconSlotSize }]}>
+          {active ? (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.activeIndicator,
+                {
+                  width: activeIndicatorSize,
+                  height: activeIndicatorSize,
+                  left: (iconSlotSize - activeIndicatorSize) / 2,
+                  top: (iconSlotSize - activeIndicatorSize) / 2,
+                  borderRadius: activeIndicatorSize / 2,
+                },
+              ]}
+            />
+          ) : null}
           <MaterialCommunityIcons name={tab.icon} size={iconSize} color={active ? activeColor : inactiveColor} />
         </View>
         <Text
@@ -162,13 +179,8 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
   const labelFontSize = Math.min(12, Math.max(9.5, 11 * layoutScale));
   const labelLineHeight = labelFontSize + 2 * layoutScale;
   const labelMarginTop = 5 * layoutScale;
-  const tabContentHeight = iconSlotSize + labelMarginTop + labelLineHeight;
-  const iconCenterY = (navHeight - tabContentHeight) / 2 + iconSlotSize / 2;
-  const activeIconCenterY = navHeight / 2 + (iconCenterY - navHeight / 2) * ACTIVE_TAB_SCALE;
-  const activeIndicatorTop = activeIconCenterY - activeIndicatorSize / 2;
   const { workoutPlan, isWorkoutPlanLoaded, isWorkoutPlanLoading, fetchWorkoutPlan } = useQuestionnaire();
   const { user, isLoading: isAuthLoading } = useAuth();
-  const [rowWidth, setRowWidth] = useState(0);
   const [planPrompt, setPlanPrompt] = useState<'get-plan' | 'profile-required' | null>(null);
   const tabNavigationPending = useRef(false);
   const isProfileComplete = isAssessmentProfileComplete(user);
@@ -179,25 +191,6 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
     [hasActivePlan],
   );
   const activeIndex = visibleTabs.findIndex((tab) => isTabActive(pathname, tab.route, selfProfileTab));
-  const tabContentWidth = Math.max(0, rowWidth - tabRowHorizontalPadding * 2);
-  const tabWidth = tabContentWidth > 0 ? tabContentWidth / visibleTabs.length : 0;
-  const indicatorTargetX = activeIndex >= 0 && rowWidth > 0
-    ? tabRowHorizontalPadding + activeIndex * tabWidth + (tabWidth - activeIndicatorSize) / 2
-    : 0;
-  const indicatorTranslateX = useSharedValue(indicatorTargetX);
-
-  useEffect(() => {
-    if (reduceMotion) {
-      indicatorTranslateX.value = indicatorTargetX;
-      return;
-    }
-
-    indicatorTranslateX.value = withSpring(indicatorTargetX, {
-      damping: 20,
-      stiffness: 160,
-      mass: 1,
-    });
-  }, [indicatorTargetX, indicatorTranslateX, reduceMotion]);
 
   useEffect(() => {
     if (!isWorkoutPlanLoaded && !isWorkoutPlanLoading) void fetchWorkoutPlan();
@@ -206,10 +199,6 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
   useEffect(() => {
     tabNavigationPending.current = false;
   }, [pathname]);
-
-  const indicatorStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: indicatorTranslateX.value }],
-  }));
 
   const handleTabPress = useCallback((tab: Tab, origin?: DashboardLaunchOrigin) => {
     if (tab.label === 'Plans') {
@@ -274,24 +263,8 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
 
   const navContent = (
     <View
-      onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)}
       style={[styles.tabRow, { paddingHorizontal: tabRowHorizontalPadding }]}
     >
-      {rowWidth > 0 && activeIndex >= 0 ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.activeIndicator,
-            {
-              top: activeIndicatorTop,
-              width: activeIndicatorSize,
-              height: activeIndicatorSize,
-              borderRadius: activeIndicatorSize / 2,
-            },
-            indicatorStyle,
-          ]}
-        />
-      ) : null}
       {visibleTabs.map((tab, index) => {
         const active = index === activeIndex;
         return (
@@ -304,6 +277,7 @@ export default function GlobalBottomNav({ blurTarget }: { blurTarget?: RefObject
             inactiveColor={colors.textSecondary}
             iconSize={iconSize}
             iconSlotSize={iconSlotSize}
+            activeIndicatorSize={activeIndicatorSize}
             labelFontSize={labelFontSize}
             labelLineHeight={labelLineHeight}
             labelMarginTop={labelMarginTop}
@@ -482,7 +456,6 @@ const styles = StyleSheet.create({
   planPromptButtonText: { color: '#081009', fontSize: 14, fontWeight: '700' },
   activeIndicator: {
     position: 'absolute',
-    left: 0,
     backgroundColor: 'rgba(34, 197, 94, 0.18)',
   },
 });

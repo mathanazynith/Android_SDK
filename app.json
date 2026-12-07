@@ -25,7 +25,7 @@
       ],
       "predictiveBackGestureEnabled": false,
       "package": "com.zyapp",
-      "versionCode": 15
+      "versionCode": 16
     },
     "web": {
       "output": "static",

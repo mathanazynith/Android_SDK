@@ -423,7 +423,7 @@ export default function SubscriptionScreen() {
 
   const confirmImmediateCancellation = () => {
     Alert.alert(
-      'Cancel immediately?',
+      'TEST ONLY: Cancel immediately?',
       'This ends your subscription now instead of at the end of your billing period or trial. Completed payments are not refunded, and this action cannot be undone.',
       [
         { text: 'Keep plan', style: 'cancel' },
@@ -512,6 +512,7 @@ export default function SubscriptionScreen() {
                 : 'Cancellation is scheduled for the end of this period. Access remains active until then.'}</Text> : null}
               <View style={styles.actionRow}>
                 {currentIsActive && current.status !== 'paused' ? <TouchableOpacity disabled={busy || current.cancel_at_period_end} style={[styles.secondaryButton, styles.equalAction, { borderColor: '#EF4444', opacity: current.cancel_at_period_end ? 0.6 : 1 }]} onPress={cancelSubscription}><Text style={[styles.secondaryText, { color: '#DC2626' }]}>{current.cancel_at_period_end ? 'Cancellation scheduled' : 'Cancel Plan'}</Text></TouchableOpacity> : null}
+                {currentIsActive && current.status !== 'paused' && allowImmediateCancellation ? <TouchableOpacity disabled={busy} style={[styles.secondaryButton, styles.equalAction, { borderColor: '#EF4444', opacity: busy ? 0.6 : 1 }]} onPress={confirmImmediateCancellation}><Text style={[styles.secondaryText, { color: '#DC2626' }]}>Cancel immediately (test)</Text></TouchableOpacity> : null}
                 {canDownloadInvoice ? <TouchableOpacity disabled={busy} style={[styles.secondaryButton, styles.equalAction, { borderColor: colors.primary }]} onPress={() => void downloadInvoice()}><Feather name="download" size={15} color={colors.primary} /><Text style={[styles.secondaryText, { color: colors.text }]}>Invoice PDF</Text></TouchableOpacity> : null}
               </View>
             </View>
