@@ -555,7 +555,7 @@ export default function ActivityDetailScreen() {
             showsVerticalScrollIndicator={false}
           >
             <MotionEntrance>
-            <Text style={[styles.workoutHeading, { color: colors.text }]}>Workout Details</Text>
+            <Text style={[styles.workoutHeading, { color: colors.text, marginTop: 26 }]}>Workout Details</Text>
             <Text style={[styles.date, { color: colors.textSecondary }]}>
               {formatActivityDate(activity.start_time)}
             </Text>
@@ -574,7 +574,6 @@ export default function ActivityDetailScreen() {
               <DetailMetric label="Average pace" value={formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)} />
               <DetailMetric label="Calories" value={`${Math.round(activity.calories)} kcal`} />
             </View>
-
             <Text style={[styles.sectionTitle, { color: colors.text }]}>Distance breakdown</Text>
             <View style={[styles.metricsCard, styles.verticalMetricsCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <DetailMetric fullWidth label="Distance" value={formatActivityDistanceFromMeters(activity.distance, distanceUnit)} />
@@ -585,8 +584,17 @@ export default function ActivityDetailScreen() {
                 <DetailMetric fullWidth label="Moving time" value={formatDuration(activity.moving_time)} />
               <DetailMetric fullWidth label="Average pace" value={formatPaceFromSecondsPerKm(activity.avg_pace, distanceUnit)} />
               <DetailMetric fullWidth label="Average speed" value={formatSpeedFromKilometersPerHour(activity.avg_speed, distanceUnit)} />
-              <DetailMetric fullWidth label="Max speed" value={formatSpeedFromMetersPerSecond(activity.max_speed, distanceUnit)} />
+              <DetailMetric
+                fullWidth
+                label="Max speed"
+                value={activity.source?.toUpperCase() === 'GARMIN'
+                  ? formatSpeedFromKilometersPerHour(activity.max_speed, distanceUnit)
+                  : formatSpeedFromMetersPerSecond(activity.max_speed, distanceUnit)}
+              />
               <DetailMetric fullWidth label="Calories" value={`${Math.round(activity.calories)} kcal`} />
+              {activity.source?.toUpperCase() === 'GARMIN' && activity.total_steps != null ? (
+                <DetailMetric fullWidth label="Steps" value={Math.round(activity.total_steps).toLocaleString()} />
+              ) : null}
               <DetailMetric fullWidth label="Elevation gain" value={formatElevationFromMeters(activity.elevation_gain, distanceUnit)} />
               <DetailMetric fullWidth label="Elevation loss" value={formatElevationFromMeters(activity.elevation_loss, distanceUnit)} />
               <DetailMetric fullWidth singleLine label="Workout start" value={formatRecordedDate(activity.start_time)} />
@@ -742,7 +750,7 @@ const styles = StyleSheet.create({
   routeVisibilityHint: { fontSize: 11, marginTop: 3 },
   detailsScroll: { flex: 1 },
   detailsContent: { paddingBottom: 38 },
-  workoutHeading: { fontSize: 24, fontWeight: '700', marginTop: 26 },
+  workoutHeading: { flexShrink: 1, fontSize: 24, fontWeight: '700' },
   date: { fontSize: 15, marginTop: 5 },
   workoutTypeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 24 },
   workoutType: { fontSize: 20, fontWeight: '700' },

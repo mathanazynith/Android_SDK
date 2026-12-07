@@ -936,6 +936,7 @@ export interface CropTimingFallback {
 export interface BackendActivity {
   id: string | number;
   activity_id?: string | number;
+  source?: 'GARMIN' | 'ZYRUN' | string;
   activity_type: 'RUN' | 'WALK' | string;
   thumbnail_url?: string | null;
   start_time: string;
@@ -1011,8 +1012,8 @@ const RUN_ROUTES_PATH = (
 const GPX_ACTIVITY_IMPORT_PATH = (
   process.env.EXPO_PUBLIC_GPX_ACTIVITY_IMPORT_PATH || '/rundata/activities/import-gpx/'
 ).trim();
-const ACTIVITY_HISTORY_CACHE_KEY = 'activity_history_first_page_v4';
-export const ACTIVITY_HISTORY_FIELDS = 'id,activity_type,distance,moving_time,elapsed_time,start_time,end_time,avg_pace,elevation_gain,elevation_loss,processing_status,is_processed,thumbnail_url,is_saved_to_my_routes,saved_route_id';
+const ACTIVITY_HISTORY_CACHE_KEY = 'activity_history_first_page_v5';
+export const ACTIVITY_HISTORY_FIELDS = 'id,activity_type,source,distance,moving_time,elapsed_time,start_time,end_time,avg_pace,elevation_gain,elevation_loss,processing_status,is_processed,thumbnail_url,is_saved_to_my_routes,saved_route_id';
 
 const getActivityHistoryCacheKey = async (requestedUserId?: string | number | null) => {
   if (requestedUserId !== undefined) {
@@ -1331,6 +1332,7 @@ const mergeRecentSavedActivities = (
 const toCachedActivity = (activity: BackendActivity): BackendActivity => ({
   id: activity.id,
   activity_type: activity.activity_type,
+  source: activity.source,
   thumbnail_url: activity.thumbnail_url ?? null,
   start_time: activity.start_time,
   end_time: activity.end_time,
@@ -1610,7 +1612,9 @@ export const activityAPI = {
     }
     const historyCacheKey = await getActivityHistoryCacheKey();
     await storage.removeItem(historyCacheKey).catch(() => undefined);
-    return this.get(activityId);
+    const importedActivity = await this.get(activityId);
+    // The source is known from the import flow, including the standard-upload fallback.
+    return { ...importedActivity, source: 'GPX' };
   },
 
   async saveRoute(activityId: BackendActivity['id']): Promise<{ routeId: number | null }> {
