@@ -167,7 +167,33 @@ export interface SocialComment {
   can_delete: boolean;
   can_edit: boolean;
   created_at: string;
+  updated_at?: string | null;
+  is_edited?: boolean;
 }
+
+export const isCommentEdited = (comment: SocialComment): boolean => (
+  comment.is_edited === true
+  || (
+    typeof comment.updated_at === "string"
+    && comment.updated_at.length > 0
+    && comment.updated_at !== comment.created_at
+  )
+);
+
+export const canDeleteSocialComment = (
+  comment: SocialComment,
+  userId: number | string | null | undefined,
+  postAuthorId?: number | string | null,
+): boolean => (
+  comment.can_delete === true
+  || (
+    userId != null
+    && (
+      String(userId) === String(comment.author.id)
+      || (postAuthorId != null && String(userId) === String(postAuthorId))
+    )
+  )
+);
 
 export type ContentReportTargetType = "POST" | "COMMENT" | "USER";
 export type ContentReportReason = "SPAM" | "HARASSMENT" | "HATE" | "INAPPROPRIATE" | "DANGEROUS" | "IMPERSONATION" | "OTHER";
@@ -318,9 +344,9 @@ export const socialAPI = {
       `/social/comments/${commentId}/`,
       { body },
     ),
-  deleteComment: (postId: number, commentId: number) =>
-    api.delete<ApiEnvelope<{ comment_count?: number }>>(
-      `/social/posts/${postId}/comments/${commentId}/`,
+  deleteComment: (commentId: number) =>
+    api.delete<ApiEnvelope<Record<string, never>>>(
+      `/social/comments/${commentId}/`,
     ),
   getSharingSettings: () =>
     api.get<ApiEnvelope<SharingSettings>>("/social/me/sharing/"),

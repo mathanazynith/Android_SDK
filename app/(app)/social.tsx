@@ -24,6 +24,7 @@ import Reanimated, { Easing, interpolate, runOnJS, useAnimatedStyle, useReducedM
 import ActivitySplitsModal from "../../components/ActivitySplitsModal";
 import { Avatar } from "../../components/Avatar";
 import { RunningLoader } from "../../components/common/RunningLoader";
+import { CommentsBottomSheet } from "../../components/social/CommentsBottomSheet";
 import { Alert } from "../../src/components/ThemedAlert";
 import OriginZoomModal from "../../components/navigation/OriginZoomModal";
 import {
@@ -41,11 +42,13 @@ import { getBackendErrorMessage } from "../../service/api";
 import { useAuth } from "../../service/auth";
 import {
   connectionsAPI,
+  canDeleteSocialComment,
   extractApiResults,
   getCachedSocialNotification,
   getOnlyMeDefaultAudience,
   prefetchSocialNotification,
   socialAPI,
+  isCommentEdited,
   type ConnectionUser,
   type ContentReportReason,
   type ContentReportTargetType,
@@ -1416,7 +1419,7 @@ export default function SocialScreen() {
     try {
       if (editingComment) {
         const response = await socialAPI.updateComment(editingComment.id, commentText.trim());
-        const updatedComment = response.data.data;
+        const updatedComment = { ...response.data.data, is_edited: true };
         const updateComment = (comment: SocialComment) => comment.id === updatedComment.id ? updatedComment : comment;
         setComments((current) => current.map(updateComment));
         setCommentReplies((current) => Object.fromEntries(
@@ -1517,8 +1520,9 @@ export default function SocialScreen() {
 
   const reportComment = useCallback((comment: SocialComment, anchor: { x: number; y: number; width: number; height: number }) => openModeration(comment.author, "comment", "COMMENT", comment.id, anchor), [openModeration]);
   const deleteComment = useCallback((comment: SocialComment) => {
-    const previousPost = [...posts, ...myPosts].find((post) => post.id === comment.post_id);
-    if (!comment.can_delete || !previousPost) return;
+    const previousPost = [...posts, ...myPosts].find((post) => post.id === comment.post_id)
+      ?? (commentPost?.id === comment.post_id ? commentPost : undefined);
+    if (!previousPost || !canDeleteSocialComment(comment, user?.id, previousPost.author.id)) return;
     const parentId = comment.parent_id;
     const removedCount = parentId === null ? 1 + comment.reply_count : 1;
     const nextCount = Math.max(0, previousPost.comment_count - removedCount);
@@ -1552,13 +1556,7 @@ export default function SocialScreen() {
     publishSocialPostPatch(comment.post_id, { comment_count: nextCount });
     void (async () => {
       try {
-        const response = await socialAPI.deleteComment(comment.post_id, comment.id);
-        const commentCount = response.data?.data?.comment_count;
-        if (typeof commentCount === "number" && Number.isFinite(commentCount)) {
-          setPosts((current) => updateCount(current, commentCount));
-          setMyPosts((current) => updateCount(current, commentCount));
-          publishSocialPostPatch(comment.post_id, { comment_count: commentCount });
-        }
+        await socialAPI.deleteComment(comment.id);
       } catch (error) {
         if (parentId === null) {
           setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
@@ -1579,15 +1577,11 @@ export default function SocialScreen() {
         Alert.alert("Unable to delete comment", getBackendErrorMessage(error));
       }
     })();
-  }, [myPosts, posts]);
+  }, [commentPost, myPosts, posts, user?.id]);
   const openCommentActions = useCallback((
     comment: SocialComment,
     anchor: { x: number; y: number; width: number; height: number },
   ) => {
-    if (!comment.can_delete) {
-      if (String(comment.author.id) !== String(user?.id)) reportComment(comment, anchor);
-      return;
-    }
     const buttons: AlertButton[] = [{ text: "Cancel", style: "cancel" }];
     if (comment.can_edit) {
       buttons.push({ text: "Edit comment", onPress: () => startEditingComment(comment) });
@@ -1595,11 +1589,11 @@ export default function SocialScreen() {
     if (String(comment.author.id) !== String(user?.id)) {
       buttons.push({ text: "Report comment", onPress: () => reportComment(comment, anchor) });
     }
-    if (comment.can_delete) {
+    if (canDeleteSocialComment(comment, user?.id, commentPost?.author.id)) {
       buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) });
     }
     Alert.alert("Comment options", "Choose an action for this comment.", buttons);
-  }, [deleteComment, reportComment, startEditingComment, user?.id]);
+  }, [commentPost?.author.id, deleteComment, reportComment, startEditingComment, user?.id]);
   const openPostActions = useCallback((post: SocialPost, anchor: { x: number; y: number; width: number; height: number }) => openModeration(post.author, "workout", "POST", post.id, anchor, post.is_mine, post), [openModeration]);
 
   const startCommentReply = useCallback((comment: SocialComment, root: SocialComment = comment) => {
@@ -1661,6 +1655,9 @@ export default function SocialScreen() {
               </Text>
             ) : <Text key={`body-${index}`} style={styles.commentBodyText}>{part}</Text>;
           })}
+          {isCommentEdited(item) ? (
+            <Text style={[styles.commentBodyText, { color: colors.textTertiary }]}> (edited)</Text>
+          ) : null}
         </Text>
         <View style={styles.commentActions}>
           {commentPost?.comments_enabled !== false ? (
@@ -2029,11 +2026,13 @@ export default function SocialScreen() {
         onExitComplete={() => setWorkoutBreakdownLaunchOrigin(undefined)}
       />
 
-      <Modal
+      <CommentsBottomSheet
         visible={commentPost !== null || notificationOpenPending}
-        animationType="slide"
-        onRequestClose={closeComments}
+        initialExpanded={notificationOpenPending || notificationFocusedCommentId !== null}
+        backgroundColor={colors.background}
+        onClose={closeComments}
       >
+        {(expandSheet, closeSheet) => (
         <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
           <KeyboardAvoidingView
             style={styles.keyboardAvoiding}
@@ -2041,7 +2040,7 @@ export default function SocialScreen() {
             keyboardVerticalOffset={0}
           >
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close comments" onPress={closeComments} style={styles.modalBack}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close comments" onPress={closeSheet} style={styles.modalBack}>
               <Feather name="chevron-left" size={25} color={colors.text} />
             </TouchableOpacity>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Comments</Text>
@@ -2094,7 +2093,9 @@ export default function SocialScreen() {
                 });
               }}
               onScroll={(event) => {
-                commentsScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+                const offset = event.nativeEvent.contentOffset.y;
+                commentsScrollOffsetRef.current = offset;
+                if (offset > 8) expandSheet();
               }}
               scrollEventThrottle={16}
               contentContainerStyle={styles.commentList}
@@ -2229,6 +2230,7 @@ export default function SocialScreen() {
           <View style={[styles.commentComposer, { borderTopColor: colors.border, paddingBottom: 8 }]}>
             <TextInput
               value={commentText}
+              onFocus={expandSheet}
               onChangeText={handleCommentChange}
               onSelectionChange={(event) => setCommentSelection(event.nativeEvent.selection)}
               selection={commentSelection}
@@ -2257,7 +2259,8 @@ export default function SocialScreen() {
           ) : null}
           </KeyboardAvoidingView>
         </SafeAreaView>
-      </Modal>
+        )}
+      </CommentsBottomSheet>
 
       <OriginZoomModal
         visible={editingPost !== null}

@@ -17,6 +17,21 @@ vi.mock('./storage', () => ({
 }));
 
 describe('getNotificationDestination', () => {
+  it('does not route or prefetch notifications for deleted comments', async () => {
+    expect(getNotificationSocialTarget('COMMENT_REPLIED', {
+      post_id: 56,
+      comment_id: 505,
+      parent_id: 504,
+      comment_deleted: true,
+    })).toBeNull();
+    expect(getNotificationDestination('COMMENT_REPLIED', {
+      post_id: 56,
+      comment_id: 505,
+      parent_id: 504,
+      comment_deleted: true,
+    })).toBeNull();
+  });
+
   it('extracts IDs needed to prefetch a notification thread', () => {
     expect(getNotificationSocialTarget('COMMENT_REPLIED', {
       post_id: '56',

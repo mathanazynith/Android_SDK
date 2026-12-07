@@ -36,6 +36,15 @@ const getPositiveId = (value: unknown): number | null => {
   return null;
 };
 
+export const isCommentDeletedNotification = (
+  data: Record<string, unknown>,
+): boolean => (
+  data.comment_deleted === true
+  || data.commentDeleted === true
+  || data.comment_deleted === 'true'
+  || data.commentDeleted === 'true'
+);
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -148,6 +157,8 @@ export const getNotificationSocialTarget = (
   rawType: unknown,
   data: Record<string, unknown> = {},
 ): NotificationSocialTarget | null => {
+  if (isCommentDeletedNotification(data)) return null;
+
   const socialKind = getSocialNotificationKind(normalizeNotificationType(rawType), data);
   if (
     socialKind !== 'comment'
@@ -196,6 +207,8 @@ export const getNotificationDestination = (
   rawType: unknown,
   data: Record<string, unknown> = {},
 ): string | null => {
+  if (isCommentDeletedNotification(data)) return null;
+
   const type = normalizeNotificationType(rawType);
   const socialKind = getSocialNotificationKind(type, data);
 

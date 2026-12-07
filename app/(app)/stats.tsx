@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     Animated,
     Easing,
+    InteractionManager,
     Modal,
     Pressable,
     RefreshControl,
@@ -32,6 +33,7 @@ import MotionEntrance from '../../components/MotionEntrance';
 import { useQuestionnaire } from '../../contexts/QuestionnaireContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../service/auth';
+import { storage } from '../../service/storage';
 import { customWorkoutAPI, type UserWorkoutResponse } from '../../service/customWorkout';
 import { workoutPlanAPI } from '../../service/api';
 import { type CurrentWorkout } from '../../service/workoutPlan';
@@ -431,6 +433,13 @@ export default function StatsScreen() {
   const [showBenchmarkModal, setShowBenchmarkModal] = useState(false);
   const [startingWorkoutId, setStartingWorkoutId] = useState<number | null>(null);
   const [startingPlanKey, setStartingPlanKey] = useState<string | null>(null);
+  const [chartReady, setChartReady] = useState(false);
+  const [savedStats, setSavedStats] = useState<AggregatedStats | null>(null);
+
+  useEffect(() => {
+    const task = InteractionManager.runAfterInteractions(() => setChartReady(true));
+    return () => task.cancel();
+  }, []);
 
   useEffect(() => {
     fetchWorkoutPlan().catch(() => {});
@@ -544,7 +553,7 @@ export default function StatsScreen() {
   /* eslint-disable react-hooks/immutability */
   useFocusEffect(
     useCallback(() => {
-      loadActivities();
+      const task = InteractionManager.runAfterInteractions(() => loadActivities());
       BenchmarkStore.getBenchmarkIds().then((ids) => {
         setBenchmarkIds((prev) => Array.from(new Set([...prev, ...ids])));
       });
@@ -556,6 +565,7 @@ export default function StatsScreen() {
         setPlanBenchmarks(Object.values(assignments).filter((a) => a && a.isBenchmark));
       });
       return () => {
+        task.cancel();
         unsub();
         unsubPlan();
       };
@@ -837,8 +847,34 @@ export default function StatsScreen() {
     ) {
       return cached.stats;
     }
+    if (activities.length === 0 && savedStats) return savedStats;
     return calculatePeriodStats(activities, period, selectedYear, selectedMonth, selectedWeekMonday);
-  }, [activities, period, selectedYear, selectedMonth, selectedWeekMonday, periodStatsCache]);
+  }, [activities, period, selectedYear, selectedMonth, selectedWeekMonday, periodStatsCache, savedStats]);
+
+  const statsCacheKey = useMemo(() => {
+    const userKey = user?.id == null ? 'anonymous' : String(user.id);
+    return `stats_summary_v1_${userKey}_${period}_${selectedYear}_${selectedMonth}_${selectedWeekMonday.toISOString().slice(0, 10)}`;
+  }, [period, selectedMonth, selectedWeekMonday, selectedYear, user?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSavedStats(null);
+    storage.getItem(statsCacheKey).then((raw) => {
+      if (!raw || cancelled) return;
+      const parsed = JSON.parse(raw) as AggregatedStats;
+      parsed.chartData = parsed.chartData.map((point) => ({
+        ...point,
+        targetDate: point.targetDate ? new Date(point.targetDate) : undefined,
+      }));
+      if (!cancelled) setSavedStats(parsed);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [statsCacheKey]);
+
+  useEffect(() => {
+    if (activities.length === 0) return;
+    storage.setItem(statsCacheKey, JSON.stringify(stats)).catch(() => {});
+  }, [activities.length, stats, statsCacheKey]);
 
   useEffect(() => {
     if (reduceMotion) {
@@ -1350,7 +1386,8 @@ export default function StatsScreen() {
           )}
 
           <View style={styles.chartArea}>
-            <View style={styles.barsRow}>
+            {!chartReady ? <View style={styles.barsRow} /> : null}
+            {chartReady && <View style={styles.barsRow}>
               {stats.chartData.map((bar, index) => {
                 const isSelected = activePoint?.key === bar.key;
                 const ratio = stats.chartMax > 0 ? bar.value / stats.chartMax : 0;
@@ -1374,7 +1411,7 @@ export default function StatsScreen() {
                   />
                 );
               })}
-            </View>
+            </View>}
           </View>
         </View>
         </MotionEntrance>
