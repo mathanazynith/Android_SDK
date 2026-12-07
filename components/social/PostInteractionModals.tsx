@@ -17,12 +17,14 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Avatar } from "../Avatar";
 import ActivityRouteMap from "../ActivityRouteMap";
+import { CommentsBottomSheet } from "./CommentsBottomSheet";
 import { useTheme } from "../../contexts/ThemeContext";
 import { Alert } from "../../src/components/ThemedAlert";
 import { getBackendErrorMessage } from "../../service/api";
 import {
   connectionsAPI,
   extractApiResults,
+  isCommentEdited,
   socialAPI,
   type ConnectionUser,
   type SocialComment,
@@ -370,8 +372,9 @@ export function PostCommentsModal({
   const send = useCallback(async () => {
     if (sending || !text.trim()) return;
     if (editingComment) {
-      const updatedComment = await onEditComment(editingComment, text.trim());
-      if (!updatedComment) return;
+      const savedComment = await onEditComment(editingComment, text.trim());
+      if (!savedComment) return;
+      const updatedComment = { ...savedComment, is_edited: true };
       onCommentEdited(updatedComment);
       const parentId = updatedComment.parent_id;
       if (parentId !== null) {
@@ -449,6 +452,9 @@ export function PostCommentsModal({
               </Text>
             ) : <Text key={`body-${index}`} style={styles.commentBodyText}>{part}</Text>;
           })}
+          {isCommentEdited(comment) ? (
+            <Text style={[styles.commentBodyText, { color: colors.textTertiary }]}> (edited)</Text>
+          ) : null}
         </Text>
         <View style={styles.commentActions}>
           {post?.comments_enabled !== false ? (
@@ -512,7 +518,12 @@ export function PostCommentsModal({
   );
 
   return (
-    <Modal visible={post !== null} animationType="slide" onRequestClose={onClose}>
+    <CommentsBottomSheet
+      visible={post !== null}
+      backgroundColor={colors.background}
+      onClose={onClose}
+    >
+      {(expandSheet, closeSheet) => (
       <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
         <KeyboardAvoidingView
           style={styles.keyboardAvoiding}
@@ -520,7 +531,7 @@ export function PostCommentsModal({
           keyboardVerticalOffset={0}
         >
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close comments" onPress={onClose} style={styles.modalBack}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close comments" onPress={closeSheet} style={styles.modalBack}>
               <Feather name="chevron-left" size={25} color={colors.text} />
             </TouchableOpacity>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Comments</Text>
@@ -530,6 +541,10 @@ export function PostCommentsModal({
           <FlatList
             style={styles.commentsList}
             data={comments}
+            onScroll={(event) => {
+              if (event.nativeEvent.contentOffset.y > 8) expandSheet();
+            }}
+            scrollEventThrottle={16}
             keyExtractor={(item) => String(item.id)}
             contentContainerStyle={styles.commentList}
             keyboardShouldPersistTaps="handled"
@@ -666,6 +681,7 @@ export function PostCommentsModal({
           <View style={[styles.commentComposer, { borderTopColor: colors.border, paddingBottom: 8 }]}>
             <TextInput
               value={text}
+              onFocus={expandSheet}
               onChangeText={handleTextChange}
               onSelectionChange={(event) => handleSelectionChange(event.nativeEvent.selection)}
               selection={commentSelection}
@@ -692,7 +708,8 @@ export function PostCommentsModal({
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
-    </Modal>
+      )}
+    </CommentsBottomSheet>
   );
 }
 

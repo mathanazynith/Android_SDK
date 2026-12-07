@@ -167,7 +167,33 @@ export interface SocialComment {
   can_delete: boolean;
   can_edit: boolean;
   created_at: string;
+  updated_at?: string | null;
+  is_edited?: boolean;
 }
+
+export const isCommentEdited = (comment: SocialComment): boolean => (
+  comment.is_edited === true
+  || (
+    typeof comment.updated_at === "string"
+    && comment.updated_at.length > 0
+    && comment.updated_at !== comment.created_at
+  )
+);
+
+export const canDeleteSocialComment = (
+  comment: SocialComment,
+  userId: number | string | null | undefined,
+  postAuthorId?: number | string | null,
+): boolean => (
+  comment.can_delete === true
+  || (
+    userId != null
+    && (
+      String(userId) === String(comment.author.id)
+      || (postAuthorId != null && String(userId) === String(postAuthorId))
+    )
+  )
+);
 
 export type ContentReportTargetType = "POST" | "COMMENT" | "USER";
 export type ContentReportReason = "SPAM" | "HARASSMENT" | "HATE" | "INAPPROPRIATE" | "DANGEROUS" | "IMPERSONATION" | "OTHER";
@@ -302,6 +328,8 @@ export const socialAPI = {
     api.get<ApiEnvelope<Page<SocialComment>>>(`/social/posts/${postId}/comments/`, {
       params: { limit: 20, ...(cursor ? { cursor } : {}) },
     }),
+  getComment: (commentId: number) =>
+    api.get<ApiEnvelope<SocialComment>>(`/social/comments/${commentId}/`),
   getCommentReplies: (commentId: number, cursor?: string | null) =>
     api.get<ApiEnvelope<Page<SocialComment>>>(`/social/comments/${commentId}/replies/`, {
       params: { limit: 20, ...(cursor ? { cursor } : {}) },
@@ -316,9 +344,9 @@ export const socialAPI = {
       `/social/comments/${commentId}/`,
       { body },
     ),
-  deleteComment: (postId: number, commentId: number) =>
-    api.delete<ApiEnvelope<{ comment_count?: number }>>(
-      `/social/posts/${postId}/comments/${commentId}/`,
+  deleteComment: (commentId: number) =>
+    api.delete<ApiEnvelope<Record<string, never>>>(
+      `/social/comments/${commentId}/`,
     ),
   getSharingSettings: () =>
     api.get<ApiEnvelope<SharingSettings>>("/social/me/sharing/"),
@@ -334,6 +362,137 @@ export const socialAPI = {
     api.post<ApiEnvelope<PrivacyZone>>("/social/me/privacy-zones/", zone),
   deletePrivacyZone: (zoneId: number) =>
     api.delete<ApiEnvelope<Record<string, unknown>>>(`/social/me/privacy-zones/${zoneId}/`),
+};
+
+export interface SocialNotificationPrefetch {
+  post: SocialPost;
+  targetComment: SocialComment | null;
+  parentComment: SocialComment | null;
+  commentsPage: Page<SocialComment> | null;
+  repliesPage: Page<SocialComment> | null;
+}
+
+interface SocialNotificationPrefetchEntry {
+  promise: Promise<SocialNotificationPrefetch>;
+  data: SocialNotificationPrefetch | null;
+  resolvedAt: number | null;
+}
+
+const socialNotificationPrefetches = new Map<string, SocialNotificationPrefetchEntry>();
+const SOCIAL_NOTIFICATION_PREFETCH_TTL_MS = 30_000;
+const SOCIAL_NOTIFICATION_PREFETCH_LIMIT = 24;
+
+const getSocialNotificationPrefetchKey = (postId: number, commentId?: number | null): string =>
+  `${postId}:${commentId ?? "post"}`;
+
+export const getCachedSocialNotification = (
+  postId: number,
+  commentId?: number | null,
+): SocialNotificationPrefetch | null => {
+  const entry = socialNotificationPrefetches.get(getSocialNotificationPrefetchKey(postId, commentId));
+  if (!entry?.data || entry.resolvedAt === null) return null;
+  if (Date.now() - entry.resolvedAt > SOCIAL_NOTIFICATION_PREFETCH_TTL_MS) return null;
+  return entry.data;
+};
+
+export const prefetchSocialNotification = (
+  postId: number,
+  commentId?: number | null,
+  parentCommentId?: number | null,
+): Promise<SocialNotificationPrefetch> => {
+  const key = getSocialNotificationPrefetchKey(postId, commentId);
+  const existing = socialNotificationPrefetches.get(key);
+  if (
+    existing
+    && (existing.resolvedAt === null || Date.now() - existing.resolvedAt <= SOCIAL_NOTIFICATION_PREFETCH_TTL_MS)
+  ) {
+    return existing.promise;
+  }
+
+  const postRequest = socialAPI.getPost(postId);
+  const targetCommentRequest = commentId == null
+    ? Promise.resolve(null)
+    : socialAPI.getComment(commentId).then((response) => response.data.data).catch((error) => {
+        console.warn("[Social] Notification target prefetch failed", error);
+        return null;
+      });
+  const commentsPageRequest = commentId == null
+    ? Promise.resolve(null)
+    : socialAPI.getComments(postId).then((response) => response.data.data).catch((error) => {
+        console.warn("[Social] Notification comments prefetch failed", error);
+        return null;
+      });
+  const initialParentRequest = parentCommentId == null
+    ? Promise.resolve(null)
+    : socialAPI.getComment(parentCommentId).then((response) => response.data.data).catch((error) => {
+        console.warn("[Social] Notification parent prefetch failed", error);
+        return null;
+      });
+  const initialRepliesRequest = parentCommentId == null
+    ? Promise.resolve(null)
+    : socialAPI.getCommentReplies(parentCommentId).then((response) => response.data.data).catch((error) => {
+        console.warn("[Social] Notification replies prefetch failed", error);
+        return null;
+      });
+
+  const promise = Promise.all([postRequest, targetCommentRequest, initialParentRequest]).then(
+    async ([postResponse, targetComment, initialParent]) => {
+      const [commentsPage, initialReplies] = await Promise.all([
+        commentsPageRequest,
+        initialRepliesRequest,
+      ]);
+      const resolvedParentId = targetComment ? targetComment.parent_id : parentCommentId ?? null;
+      let parentComment = targetComment?.parent_id === null
+        ? targetComment
+        : initialParent?.id === resolvedParentId
+          ? initialParent
+          : null;
+      let repliesPage = resolvedParentId === parentCommentId ? initialReplies : null;
+
+      if (resolvedParentId !== null && (!parentComment || !repliesPage)) {
+        const [parentResponse, repliesResponse] = await Promise.all([
+          parentComment ? Promise.resolve(null) : socialAPI.getComment(resolvedParentId).catch((error) => {
+            console.warn("[Social] Notification parent prefetch failed", error);
+            return null;
+          }),
+          repliesPage ? Promise.resolve(null) : socialAPI.getCommentReplies(resolvedParentId).catch((error) => {
+            console.warn("[Social] Notification replies prefetch failed", error);
+            return null;
+          }),
+        ]);
+        if (parentResponse) parentComment = parentResponse.data.data;
+        if (repliesResponse) repliesPage = repliesResponse.data.data;
+      }
+
+      return {
+        post: postResponse.data.data,
+        targetComment,
+        parentComment,
+        commentsPage,
+        repliesPage,
+      };
+    },
+  );
+  const entry: SocialNotificationPrefetchEntry = {
+    promise,
+    data: null,
+    resolvedAt: null,
+  };
+  socialNotificationPrefetches.set(key, entry);
+  if (socialNotificationPrefetches.size > SOCIAL_NOTIFICATION_PREFETCH_LIMIT) {
+    const oldestKey = socialNotificationPrefetches.keys().next().value;
+    if (oldestKey) socialNotificationPrefetches.delete(oldestKey);
+  }
+  void promise.then(
+    (data) => {
+      entry.data = data;
+      entry.resolvedAt = Date.now();
+    },
+    () => {
+      if (socialNotificationPrefetches.get(key) === entry) socialNotificationPrefetches.delete(key);
+    },
+  );
+  return promise;
 };
 
 export const healthAPI = {

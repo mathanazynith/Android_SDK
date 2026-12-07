@@ -24,6 +24,7 @@ import Reanimated, { Easing, interpolate, runOnJS, useAnimatedStyle, useReducedM
 import ActivitySplitsModal from "../../components/ActivitySplitsModal";
 import { Avatar } from "../../components/Avatar";
 import { RunningLoader } from "../../components/common/RunningLoader";
+import { CommentsBottomSheet } from "../../components/social/CommentsBottomSheet";
 import { Alert } from "../../src/components/ThemedAlert";
 import OriginZoomModal from "../../components/navigation/OriginZoomModal";
 import {
@@ -41,13 +42,18 @@ import { getBackendErrorMessage } from "../../service/api";
 import { useAuth } from "../../service/auth";
 import {
   connectionsAPI,
+  canDeleteSocialComment,
   extractApiResults,
+  getCachedSocialNotification,
   getOnlyMeDefaultAudience,
+  prefetchSocialNotification,
   socialAPI,
+  isCommentEdited,
   type ConnectionUser,
   type ContentReportReason,
   type ContentReportTargetType,
   type SocialComment,
+  type SocialNotificationPrefetch,
   type SocialPost,
   type SocialPostVisibility,
 } from "../../src/services/socialApi";
@@ -70,12 +76,23 @@ const REPORT_REASONS: { value: ContentReportReason; label: string }[] = [
   { value: "OTHER", label: "Other" },
 ];
 
+const sortCommentsNewestFirst = (comments: SocialComment[]): SocialComment[] => (
+  [...comments].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
+);
+
+const sortCommentsOldestFirst = (comments: SocialComment[]): SocialComment[] => (
+  [...comments].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+);
+
 const MODERATION_ACTION_OPEN_DURATION = 360;
 const MODERATION_ACTION_OPEN_OPACITY_DURATION = 280;
 const MODERATION_ACTION_CLOSE_DURATION = 340;
 const MODERATION_ACTION_CLOSE_OPACITY_DURATION = 260;
 const MODERATION_OPEN_EASING = Easing.bezier(0.22, 1, 0.36, 1);
 const MODERATION_CLOSE_EASING = Easing.bezier(0.4, 0, 0.8, 0.2);
+// Keep the last feed page available when returning to this tab in the same app session.
+// Entries are separated by account and refreshed from the server on focus.
+const feedSessionCache = new Map<string, SocialPost[]>();
 
 type FeedAnchor = { x: number; y: number; width: number; height: number; anchorId?: string };
 type ModerationTarget = {
@@ -147,6 +164,7 @@ export default function SocialScreen() {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { user } = useAuth();
+  const feedCacheKey = user?.id == null ? null : String(user.id);
   const distanceUnit = user?.profile?.distance_unit;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const {
@@ -156,6 +174,10 @@ export default function SocialScreen() {
     notificationCommentId,
     notificationParentCommentId,
     notificationTarget,
+    notificationPreviewTitle,
+    notificationPreviewMessage,
+    notificationPreviewPost,
+    notificationActorName,
   } = useLocalSearchParams<{
     findRunners?: string;
     returnToPrivacy?: string;
@@ -163,13 +185,20 @@ export default function SocialScreen() {
     notificationCommentId?: string;
     notificationParentCommentId?: string;
     notificationTarget?: string;
+    notificationPreviewTitle?: string;
+    notificationPreviewMessage?: string;
+    notificationPreviewPost?: string;
+    notificationActorId?: string;
+    notificationActorName?: string;
   }>();
-  const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [posts, setPosts] = useState<SocialPost[]>(() => (
+    feedCacheKey ? feedSessionCache.get(feedCacheKey) ?? [] : []
+  ));
   const [myPosts, setMyPosts] = useState<SocialPost[]>([]);
   const [myPostsVisible, setMyPostsVisible] = useState(false);
   const [myPostsLoading, setMyPostsLoading] = useState(false);
   const [myPostsError, setMyPostsError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !feedCacheKey || !feedSessionCache.has(feedCacheKey));
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [likingPostIds, setLikingPostIds] = useState<Set<number>>(() => new Set());
@@ -181,6 +210,13 @@ export default function SocialScreen() {
   const [followingIds, setFollowingIds] = useState<Set<number>>(() => new Set());
   const [blockedIds, setBlockedIds] = useState<Set<number>>(() => new Set());
   const [commentPost, setCommentPost] = useState<SocialPost | null>(null);
+  const [notificationOpenPending, setNotificationOpenPending] = useState(false);
+  const [notificationPreview, setNotificationPreview] = useState<{
+    title?: string;
+    message?: string;
+    post?: string;
+    author?: string;
+  } | null>(null);
   const [detailsPost, setDetailsPost] = useState<SocialPost | null>(null);
   const [detailsLaunchOrigin, setDetailsLaunchOrigin] = useState<DashboardLaunchOrigin>();
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -746,7 +782,7 @@ export default function SocialScreen() {
 
   const loadFeed = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!feedCacheKey || !feedSessionCache.has(feedCacheKey)) setLoading(true);
     setLoadError(null);
     try {
       const response = await socialAPI.getFeed();
@@ -766,6 +802,7 @@ export default function SocialScreen() {
       } else {
         setPosts(feedPosts);
       }
+      if (feedCacheKey) feedSessionCache.set(feedCacheKey, feedPosts);
     } catch (error) {
       const message = getBackendErrorMessage(error, "Unable to load the Connections feed.");
       setLoadError(message);
@@ -774,7 +811,12 @@ export default function SocialScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [blockedIds]);
+  }, [blockedIds, feedCacheKey]);
+
+  useEffect(() => {
+    setPosts(feedCacheKey ? feedSessionCache.get(feedCacheKey) ?? [] : []);
+    setLoading(Boolean(feedCacheKey && !feedSessionCache.has(feedCacheKey)));
+  }, [feedCacheKey]);
 
   const loadMyPosts = useCallback(async () => {
     setMyPostsLoading(true);
@@ -931,93 +973,170 @@ export default function SocialScreen() {
   const openComments = useCallback(async (
     post: SocialPost,
     focusTarget?: { commentId: number; parentCommentId?: number },
+    prefetch?: SocialNotificationPrefetch | null,
   ) => {
     const requestId = ++commentLoadRequestId.current;
+    let resolvedTargetComment = prefetch?.targetComment
+      ?? prefetch?.commentsPage?.results.find((comment) => comment.id === focusTarget?.commentId)
+      ?? prefetch?.repliesPage?.results.find((comment) => comment.id === focusTarget?.commentId)
+      ?? null;
+    let resolvedFocusTarget = focusTarget;
+    if (
+      focusTarget
+      && (
+        !resolvedTargetComment
+        || resolvedTargetComment.id !== focusTarget.commentId
+        || resolvedTargetComment.post_id !== post.id
+        || blockedIds.has(resolvedTargetComment.author.id)
+      )
+    ) {
+      resolvedTargetComment = null;
+      resolvedFocusTarget = undefined;
+      Alert.alert("Comment unavailable", "This comment may have been removed or is no longer available.");
+    } else if (resolvedTargetComment) {
+      resolvedFocusTarget = {
+        commentId: resolvedTargetComment.id,
+        ...(resolvedTargetComment.parent_id === null
+          ? {}
+          : { parentCommentId: resolvedTargetComment.parent_id }),
+      };
+    }
+
+    const targetRootCommentId = resolvedFocusTarget?.parentCommentId
+      ?? resolvedFocusTarget?.commentId
+      ?? null;
+    const targetIsReply = resolvedTargetComment?.parent_id != null;
+    const prefetchedParent = targetIsReply
+      && prefetch?.parentComment?.id === targetRootCommentId
+      && prefetch.parentComment.post_id === post.id
+      && prefetch.parentComment.parent_id === null
+      && !blockedIds.has(prefetch.parentComment.author.id)
+      ? prefetch.parentComment
+      : null;
+    const seededRoot = targetIsReply
+      ? prefetchedParent
+      : resolvedTargetComment?.parent_id === null
+        && resolvedTargetComment.post_id === post.id
+        ? resolvedTargetComment
+        : null;
+    const seededCommentsById = new Map(
+      (prefetch?.commentsPage?.results ?? [])
+        .filter((comment) => !blockedIds.has(comment.author.id))
+        .map((comment) => [comment.id, comment]),
+    );
+    if (seededRoot) seededCommentsById.set(seededRoot.id, seededRoot);
+    const seededRepliesById = new Map(
+      (prefetch?.repliesPage?.results ?? []).map((reply) => [reply.id, reply]),
+    );
+    if (targetIsReply && resolvedTargetComment) {
+      seededRepliesById.set(resolvedTargetComment.id, resolvedTargetComment);
+    }
+
     setCommentPost(post);
-    setComments([]);
+    setNotificationOpenPending(false);
+    setNotificationPreview(null);
+    setComments(sortCommentsNewestFirst([...seededCommentsById.values()]));
     commentsScrollOffsetRef.current = 0;
-    setNotificationFocusedCommentId(focusTarget?.commentId ?? null);
-    setNotificationFocusedRootCommentId(null);
+    setNotificationFocusedCommentId(resolvedFocusTarget?.commentId ?? null);
+    setNotificationFocusedRootCommentId(seededRoot?.id ?? null);
     setCommentText("");
     setReplyTarget(null);
     setEditingComment(null);
-    setCommentsNextCursor(null);
+    setCommentsNextCursor(prefetch?.commentsPage?.next_cursor ?? null);
     setCommentsLoadingMore(false);
-    setCommentReplies({});
-    setExpandedCommentIds(new Set());
+    setCommentReplies(
+      targetIsReply && seededRoot && resolvedTargetComment
+        ? { [seededRoot.id]: sortCommentsOldestFirst([...seededRepliesById.values()]) }
+        : {},
+    );
+    setExpandedCommentIds(targetIsReply && seededRoot ? new Set([seededRoot.id]) : new Set());
     setReplyNextCursors({});
     setReplyErrorCursors({});
     setLoadingReplyIds(new Set());
     setReplyErrors({});
-    setCommentsLoading(true);
+    setCommentsLoading(!prefetch?.commentsPage);
+
+    const commentsRequest = prefetch?.commentsPage ? null : socialAPI.getComments(post.id);
+    const rootCommentRequest = targetIsReply && targetRootCommentId !== null && !prefetchedParent
+      ? socialAPI.getComment(targetRootCommentId).catch((error) => {
+          console.warn("[Social] Notification parent lookup failed", error);
+          return null;
+        })
+      : Promise.resolve(null);
+    const repliesRequest = targetIsReply && targetRootCommentId !== null && !prefetch?.repliesPage
+      ? socialAPI.getCommentReplies(targetRootCommentId).catch((error) => {
+          console.warn("[Social] Notification replies lookup failed", error);
+          return null;
+        })
+      : Promise.resolve(null);
+
     try {
-      const targetRootCommentId = focusTarget?.parentCommentId ?? focusTarget?.commentId ?? null;
-      let commentCursor: string | null = null;
-      let loadedComments: SocialComment[] = [];
-      let targetRootFound = targetRootCommentId === null;
+      const [commentsResponse, rootCommentResponse] = await Promise.all([
+        commentsRequest,
+        rootCommentRequest,
+      ]);
+      if (commentLoadRequestId.current !== requestId) return;
 
-      do {
-        const response = await socialAPI.getComments(post.id, commentCursor);
-        if (commentLoadRequestId.current !== requestId) return;
-        const page = response.data.data;
-        const knownCommentIds = new Set(loadedComments.map((comment) => comment.id));
-        loadedComments = [
-          ...loadedComments,
-          ...page.results.filter((comment) => (
-            !knownCommentIds.has(comment.id) && !blockedIds.has(comment.author.id)
-          )),
-        ];
-        setComments(loadedComments);
-        commentCursor = page.next_cursor ?? null;
-        targetRootFound = targetRootCommentId === null
-          || loadedComments.some((comment) => comment.id === targetRootCommentId);
-      } while (!targetRootFound && commentCursor !== null);
+      const commentsPage = prefetch?.commentsPage ?? commentsResponse?.data.data;
+      if (!commentsPage) throw new Error("The comments response was unavailable.");
+      const visibleComments = commentsPage.results.filter((comment) => !blockedIds.has(comment.author.id));
+      const rootComment = seededRoot
+        ?? rootCommentResponse?.data.data
+        ?? visibleComments.find((comment) => comment.id === targetRootCommentId)
+        ?? null;
+      const targetRootIsValid = targetRootCommentId !== null
+        && rootComment !== null
+        && rootComment.id === targetRootCommentId
+        && rootComment.post_id === post.id
+        && rootComment.parent_id === null
+        && !blockedIds.has(rootComment.author.id);
 
-      setCommentsNextCursor(commentCursor);
+      if (resolvedFocusTarget && !targetRootIsValid) {
+        resolvedFocusTarget = undefined;
+        resolvedTargetComment = null;
+        setNotificationFocusedCommentId(null);
+        setNotificationFocusedRootCommentId(null);
+        Alert.alert("Comment unavailable", "The comment thread may have been removed.");
+      }
 
-      if (targetRootFound && targetRootCommentId !== null) {
+      const commentsById = new Map(visibleComments.map((comment) => [comment.id, comment]));
+      if (targetRootIsValid && rootComment) commentsById.set(rootComment.id, rootComment);
+      setComments(sortCommentsNewestFirst([...commentsById.values()]));
+      setCommentsNextCursor(commentsPage.next_cursor ?? null);
+
+      if (targetRootIsValid && targetRootCommentId !== null) {
         setNotificationFocusedRootCommentId(targetRootCommentId);
-      } else if (focusTarget) {
-        Alert.alert(
-          "Comment unavailable",
-          "This comment could not be located. It may have been removed or the notification is missing its parent comment ID.",
-        );
       }
 
       if (
-        targetRootFound
-        && focusTarget?.parentCommentId != null
+        resolvedFocusTarget
+        && resolvedTargetComment?.parent_id != null
         && targetRootCommentId !== null
       ) {
-        let replyCursor: string | null = null;
-        let loadedReplies: SocialComment[] = [];
-        let targetReplyFound = false;
-
-        do {
-          const response = await socialAPI.getCommentReplies(targetRootCommentId, replyCursor);
-          if (commentLoadRequestId.current !== requestId) return;
-          const page = response.data.data;
-          const knownReplyIds = new Set(loadedReplies.map((reply) => reply.id));
-          loadedReplies = [
-            ...loadedReplies,
-            ...page.results.filter((reply) => !knownReplyIds.has(reply.id)),
-          ];
-          replyCursor = page.next_cursor ?? null;
-          targetReplyFound = loadedReplies.some((reply) => reply.id === focusTarget.commentId);
-        } while (!targetReplyFound && replyCursor !== null);
-
-        setCommentReplies((current) => ({ ...current, [targetRootCommentId]: loadedReplies }));
-        setReplyNextCursors((current) => ({ ...current, [targetRootCommentId]: replyCursor }));
-        setExpandedCommentIds(new Set([targetRootCommentId]));
-        if (!targetReplyFound) {
-          setNotificationFocusedCommentId(null);
-          Alert.alert("Comment unavailable", "This reply could not be found in the comment thread.");
+        setCommentsLoading(false);
+        const repliesResponse = prefetch?.repliesPage ? null : await repliesRequest;
+        if (commentLoadRequestId.current !== requestId) return;
+        const repliesPage = prefetch?.repliesPage ?? repliesResponse?.data.data;
+        if (!repliesPage) {
+          setReplyErrors({ [targetRootCommentId]: "Unable to load other replies." });
+          setReplyErrorCursors({ [targetRootCommentId]: null });
+        } else {
+          const repliesById = new Map(
+            repliesPage.results.map((reply) => [reply.id, reply]),
+          );
+          repliesById.set(resolvedTargetComment.id, resolvedTargetComment);
+          setCommentReplies({
+            [targetRootCommentId]: sortCommentsOldestFirst([...repliesById.values()]),
+          });
+          setReplyNextCursors({
+            [targetRootCommentId]: repliesPage.next_cursor ?? null,
+          });
         }
       }
     } catch (error) {
       if (commentLoadRequestId.current === requestId) {
         Alert.alert(
-          focusTarget ? "Unable to open this comment" : "Unable to load comments",
+          resolvedFocusTarget ? "Unable to open this comment" : "Unable to load comments",
           getBackendErrorMessage(error),
         );
       }
@@ -1025,6 +1144,25 @@ export default function SocialScreen() {
       if (commentLoadRequestId.current === requestId) setCommentsLoading(false);
     }
   }, [blockedIds]);
+
+  const closeComments = useCallback(() => {
+    commentLoadRequestId.current += 1;
+    notificationOpenRequestRef.current = null;
+    setCommentPost(null);
+    setNotificationOpenPending(false);
+    setNotificationPreview(null);
+    router.setParams({
+      notificationPostId: undefined,
+      notificationCommentId: undefined,
+      notificationParentCommentId: undefined,
+      notificationTarget: undefined,
+      notificationPreviewTitle: undefined,
+      notificationPreviewMessage: undefined,
+      notificationPreviewPost: undefined,
+      notificationActorId: undefined,
+      notificationActorName: undefined,
+    });
+  }, []);
 
   const scrollToFocusedComment = useCallback(() => {
     const focusedComment = focusedCommentRowRef.current;
@@ -1036,7 +1174,7 @@ export default function SocialScreen() {
         const targetOffset = commentsScrollOffsetRef.current + commentY - listY - Math.min(80, listHeight * 0.2);
         commentsListRef.current?.scrollToOffset({
           offset: Math.max(0, targetOffset),
-          animated: false,
+          animated: true,
         });
       });
     });
@@ -1045,12 +1183,12 @@ export default function SocialScreen() {
   useEffect(() => {
     if (commentsLoading || notificationFocusedRootCommentId === null) return;
     const index = comments.findIndex((comment) => comment.id === notificationFocusedRootCommentId);
-    if (index < 0) return;
+    if (index < 0 || index >= comments.length) return;
 
     const frame = requestAnimationFrame(() => {
       commentsListRef.current?.scrollToIndex({
         index,
-        animated: false,
+        animated: true,
         viewPosition: 0.3,
       });
       requestAnimationFrame(scrollToFocusedComment);
@@ -1069,10 +1207,10 @@ export default function SocialScreen() {
       const page = response.data.data;
       setComments((current) => {
         const knownIds = new Set(current.map((comment) => comment.id));
-        return [
+        return sortCommentsNewestFirst([
           ...current,
           ...page.results.filter((comment) => !knownIds.has(comment.id) && !blockedIds.has(comment.author.id)),
-        ];
+        ]);
       });
       setCommentsNextCursor(page.next_cursor ?? null);
     } catch (error) {
@@ -1099,7 +1237,7 @@ export default function SocialScreen() {
         for (const reply of page.results) merged.set(reply.id, reply);
         return {
           ...current,
-          [commentId]: [...merged.values()].sort((a, b) => a.id - b.id),
+          [commentId]: sortCommentsOldestFirst([...merged.values()]),
         };
       });
       setReplyNextCursors((current) => ({ ...current, [commentId]: page.next_cursor ?? null }));
@@ -1153,10 +1291,23 @@ export default function SocialScreen() {
         }
       : undefined;
 
+    const opensComments = notificationTarget === "comments";
+    const cachedPrefetch = getCachedSocialNotification(postId, focusTarget?.commentId);
+    if (opensComments && !cachedPrefetch) {
+      setCommentPost(null);
+      setNotificationOpenPending(true);
+      setNotificationPreview({
+        ...(typeof notificationPreviewTitle === "string" ? { title: notificationPreviewTitle } : {}),
+        ...(typeof notificationPreviewMessage === "string" ? { message: notificationPreviewMessage } : {}),
+        ...(typeof notificationPreviewPost === "string" ? { post: notificationPreviewPost } : {}),
+        ...(typeof notificationActorName === "string" ? { author: notificationActorName } : {}),
+      });
+    }
+
     let active = true;
-    void socialAPI.getPost(postId).then((response) => {
+    const openPrefetchedTarget = (prefetch: SocialNotificationPrefetch) => {
       if (!active) return;
-      const post = response.data.data;
+      const post = prefetch.post;
       notificationPostRef.current = post;
       setPosts((current) => [
         post,
@@ -1164,13 +1315,30 @@ export default function SocialScreen() {
       ]);
       setMyPostsVisible(false);
       requestAnimationFrame(() => feedListRef.current?.scrollToOffset({ offset: 0, animated: false }));
-      if (notificationTarget === 'comments') {
-        void openComments(post, focusTarget);
+      if (opensComments) {
+        const resolvedFocusTarget = prefetch.targetComment && prefetch.targetComment.post_id === post.id
+          ? {
+              commentId: prefetch.targetComment.id,
+              ...(prefetch.targetComment.parent_id === null
+                ? {}
+                : { parentCommentId: prefetch.targetComment.parent_id }),
+            }
+          : focusTarget;
+        void openComments(post, resolvedFocusTarget, prefetch);
       } else {
         setCommentPost(null);
+        setNotificationOpenPending(false);
+        setNotificationPreview(null);
       }
-    }).catch((error) => {
+    };
+
+    const prefetchRequest = cachedPrefetch
+      ? Promise.resolve(cachedPrefetch)
+      : prefetchSocialNotification(postId, focusTarget?.commentId, parentCommentId);
+    void prefetchRequest.then(openPrefetchedTarget).catch((error) => {
       if (active) {
+        setNotificationOpenPending(false);
+        setNotificationPreview(null);
         Alert.alert('Unable to open notification', getBackendErrorMessage(error, 'This post could not be opened.'));
       }
     }).finally(() => {
@@ -1180,6 +1348,11 @@ export default function SocialScreen() {
           notificationCommentId: undefined,
           notificationParentCommentId: undefined,
           notificationTarget: undefined,
+          notificationPreviewTitle: undefined,
+          notificationPreviewMessage: undefined,
+          notificationPreviewPost: undefined,
+          notificationActorId: undefined,
+          notificationActorName: undefined,
         });
       }
     });
@@ -1190,7 +1363,17 @@ export default function SocialScreen() {
         notificationOpenRequestRef.current = null;
       }
     };
-  }, [notificationCommentId, notificationParentCommentId, notificationPostId, notificationTarget, openComments]);
+  }, [
+    notificationCommentId,
+    notificationParentCommentId,
+    notificationPostId,
+    notificationPreviewMessage,
+    notificationPreviewPost,
+    notificationPreviewTitle,
+    notificationActorName,
+    notificationTarget,
+    openComments,
+  ]);
 
   const handleCommentChange = useCallback((value: string) => {
     setCommentText(value);
@@ -1236,7 +1419,7 @@ export default function SocialScreen() {
     try {
       if (editingComment) {
         const response = await socialAPI.updateComment(editingComment.id, commentText.trim());
-        const updatedComment = response.data.data;
+        const updatedComment = { ...response.data.data, is_edited: true };
         const updateComment = (comment: SocialComment) => comment.id === updatedComment.id ? updatedComment : comment;
         setComments((current) => current.map(updateComment));
         setCommentReplies((current) => Object.fromEntries(
@@ -1337,8 +1520,9 @@ export default function SocialScreen() {
 
   const reportComment = useCallback((comment: SocialComment, anchor: { x: number; y: number; width: number; height: number }) => openModeration(comment.author, "comment", "COMMENT", comment.id, anchor), [openModeration]);
   const deleteComment = useCallback((comment: SocialComment) => {
-    const previousPost = [...posts, ...myPosts].find((post) => post.id === comment.post_id);
-    if (!comment.can_delete || !previousPost) return;
+    const previousPost = [...posts, ...myPosts].find((post) => post.id === comment.post_id)
+      ?? (commentPost?.id === comment.post_id ? commentPost : undefined);
+    if (!previousPost || !canDeleteSocialComment(comment, user?.id, previousPost.author.id)) return;
     const parentId = comment.parent_id;
     const removedCount = parentId === null ? 1 + comment.reply_count : 1;
     const nextCount = Math.max(0, previousPost.comment_count - removedCount);
@@ -1372,13 +1556,7 @@ export default function SocialScreen() {
     publishSocialPostPatch(comment.post_id, { comment_count: nextCount });
     void (async () => {
       try {
-        const response = await socialAPI.deleteComment(comment.post_id, comment.id);
-        const commentCount = response.data?.data?.comment_count;
-        if (typeof commentCount === "number" && Number.isFinite(commentCount)) {
-          setPosts((current) => updateCount(current, commentCount));
-          setMyPosts((current) => updateCount(current, commentCount));
-          publishSocialPostPatch(comment.post_id, { comment_count: commentCount });
-        }
+        await socialAPI.deleteComment(comment.id);
       } catch (error) {
         if (parentId === null) {
           setComments((current) => current.some((item) => item.id === comment.id) ? current : [comment, ...current]);
@@ -1399,15 +1577,11 @@ export default function SocialScreen() {
         Alert.alert("Unable to delete comment", getBackendErrorMessage(error));
       }
     })();
-  }, [myPosts, posts]);
+  }, [commentPost, myPosts, posts, user?.id]);
   const openCommentActions = useCallback((
     comment: SocialComment,
     anchor: { x: number; y: number; width: number; height: number },
   ) => {
-    if (!comment.can_delete) {
-      if (String(comment.author.id) !== String(user?.id)) reportComment(comment, anchor);
-      return;
-    }
     const buttons: AlertButton[] = [{ text: "Cancel", style: "cancel" }];
     if (comment.can_edit) {
       buttons.push({ text: "Edit comment", onPress: () => startEditingComment(comment) });
@@ -1415,11 +1589,11 @@ export default function SocialScreen() {
     if (String(comment.author.id) !== String(user?.id)) {
       buttons.push({ text: "Report comment", onPress: () => reportComment(comment, anchor) });
     }
-    if (comment.can_delete) {
+    if (canDeleteSocialComment(comment, user?.id, commentPost?.author.id)) {
       buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment) });
     }
     Alert.alert("Comment options", "Choose an action for this comment.", buttons);
-  }, [deleteComment, reportComment, startEditingComment, user?.id]);
+  }, [commentPost?.author.id, deleteComment, reportComment, startEditingComment, user?.id]);
   const openPostActions = useCallback((post: SocialPost, anchor: { x: number; y: number; width: number; height: number }) => openModeration(post.author, "workout", "POST", post.id, anchor, post.is_mine, post), [openModeration]);
 
   const startCommentReply = useCallback((comment: SocialComment, root: SocialComment = comment) => {
@@ -1481,6 +1655,9 @@ export default function SocialScreen() {
               </Text>
             ) : <Text key={`body-${index}`} style={styles.commentBodyText}>{part}</Text>;
           })}
+          {isCommentEdited(item) ? (
+            <Text style={[styles.commentBodyText, { color: colors.textTertiary }]}> (edited)</Text>
+          ) : null}
         </Text>
         <View style={styles.commentActions}>
           {commentPost?.comments_enabled !== false ? (
@@ -1849,11 +2026,13 @@ export default function SocialScreen() {
         onExitComplete={() => setWorkoutBreakdownLaunchOrigin(undefined)}
       />
 
-      <Modal
-        visible={commentPost !== null}
-        animationType="slide"
-        onRequestClose={() => setCommentPost(null)}
+      <CommentsBottomSheet
+        visible={commentPost !== null || notificationOpenPending}
+        initialExpanded={notificationOpenPending || notificationFocusedCommentId !== null}
+        backgroundColor={colors.background}
+        onClose={closeComments}
       >
+        {(expandSheet, closeSheet) => (
         <SafeAreaView edges={["top", "left", "right", "bottom"]} style={[styles.modalScreen, { backgroundColor: colors.background }]}>
           <KeyboardAvoidingView
             style={styles.keyboardAvoiding}
@@ -1861,14 +2040,47 @@ export default function SocialScreen() {
             keyboardVerticalOffset={0}
           >
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close comments" onPress={() => setCommentPost(null)} style={styles.modalBack}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close comments" onPress={closeSheet} style={styles.modalBack}>
               <Feather name="chevron-left" size={25} color={colors.text} />
             </TouchableOpacity>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Comments</Text>
             <View style={styles.modalBack} />
           </View>
           <View ref={commentsListViewportRef} style={{ flex: 1 }}>
-            {commentsLoading ? <ActivityIndicator style={styles.searchLoader} color={colors.primary} /> : null}
+            {commentPost === null ? (
+              <View style={styles.notificationOpening}>
+                <View style={[styles.notificationPreviewCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  {notificationPreview?.title ? (
+                    <Text style={[styles.notificationPreviewTitle, { color: colors.primary }]} numberOfLines={2}>
+                      {notificationPreview.title}
+                    </Text>
+                  ) : null}
+                  {notificationPreview?.author ? (
+                    <Text style={[styles.notificationPreviewAuthor, { color: colors.textSecondary }]} numberOfLines={1}>
+                      {notificationPreview.author}
+                    </Text>
+                  ) : null}
+                  {notificationPreview?.post ? (
+                    <Text style={[styles.notificationPreviewPost, { color: colors.textSecondary }]} numberOfLines={3}>
+                      {notificationPreview.post}
+                    </Text>
+                  ) : null}
+                  {notificationPreview?.message ? (
+                    <Text style={[styles.notificationPreviewMessage, { color: colors.text }]} numberOfLines={5}>
+                      {notificationPreview.message}
+                    </Text>
+                  ) : !notificationPreview?.post ? (
+                    <Text style={[styles.notificationPreviewMessage, { color: colors.textSecondary }]}>
+                      The notification preview is unavailable.
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            ) : (
+              <>
+            {commentsLoading && notificationFocusedCommentId === null
+              ? <ActivityIndicator style={styles.searchLoader} color={colors.primary} />
+              : null}
             <FlatList
               ref={commentsListRef}
               style={styles.commentsList}
@@ -1881,7 +2093,9 @@ export default function SocialScreen() {
                 });
               }}
               onScroll={(event) => {
-                commentsScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+                const offset = event.nativeEvent.contentOffset.y;
+                commentsScrollOffsetRef.current = offset;
+                if (offset > 8) expandSheet();
               }}
               scrollEventThrottle={16}
               contentContainerStyle={styles.commentList}
@@ -1958,7 +2172,11 @@ export default function SocialScreen() {
                 </TouchableOpacity>
               ) : null}
             />
+              </>
+            )}
           </View>
+          {commentPost ? (
+          <>
           {mentionQuery !== null && mentionQuery.length > 0 ? (
             <View style={[styles.mentionSuggestions, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               {mentionLoading ? <ActivityIndicator size="small" color={colors.primary} style={styles.mentionLoader} /> : mentionResults.length ? mentionResults.slice(0, 5).map((runner) => (
@@ -2012,6 +2230,7 @@ export default function SocialScreen() {
           <View style={[styles.commentComposer, { borderTopColor: colors.border, paddingBottom: 8 }]}>
             <TextInput
               value={commentText}
+              onFocus={expandSheet}
               onChangeText={handleCommentChange}
               onSelectionChange={(event) => setCommentSelection(event.nativeEvent.selection)}
               selection={commentSelection}
@@ -2036,9 +2255,12 @@ export default function SocialScreen() {
               {sendingComment ? <ActivityIndicator size="small" color={colors.primaryText} /> : <Feather name={editingComment ? "check" : "send"} size={17} color={colors.primaryText} />}
             </TouchableOpacity>
           </View>
+          </>
+          ) : null}
           </KeyboardAvoidingView>
         </SafeAreaView>
-      </Modal>
+        )}
+      </CommentsBottomSheet>
 
       <OriginZoomModal
         visible={editingPost !== null}
@@ -2457,6 +2679,12 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, minHeight: 42, fontSize: 14 },
   searchSectionTitle: { fontSize: 10, fontWeight: "700", letterSpacing: 0.8, marginHorizontal: 18, marginTop: 20, marginBottom: 4 },
   searchLoader: { margin: 18 },
+  notificationOpening: { paddingHorizontal: 16, paddingTop: 16 },
+  notificationPreviewCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, gap: 6 },
+  notificationPreviewTitle: { fontSize: 13, fontWeight: "700" },
+  notificationPreviewAuthor: { fontSize: 12, fontWeight: "600" },
+  notificationPreviewPost: { fontSize: 13, lineHeight: 18 },
+  notificationPreviewMessage: { fontSize: 14, lineHeight: 20 },
   runnerList: { paddingHorizontal: 16, paddingBottom: 24 },
   runnerRow: { minHeight: 70, flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   runnerIdentity: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },

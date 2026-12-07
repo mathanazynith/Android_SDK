@@ -1,6 +1,6 @@
 import { Alert } from '@/components/ThemedAlert';
 import { Feather } from '@expo/vector-icons';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Image, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -132,6 +132,7 @@ function calculateWeeklySummary(activities: BackendActivity[]): WeeklyStats {
 }
 
 export default function DashboardScreen() {
+  const { openGarminSettings } = useLocalSearchParams<{ openGarminSettings?: string }>();
   const { colors, isDark } = useTheme();
   const { spacing, fontSize } = useResponsive();
   const insets = useSafeAreaInsets();
@@ -146,7 +147,7 @@ export default function DashboardScreen() {
     fetchWorkoutPlan,
   } = useQuestionnaire();
   const [settingsVisible, setSettingsVisible] = useState(false);
-  const [settingsInitialPage, setSettingsInitialPage] = useState<'home' | 'privacy'>('home');
+  const [settingsInitialPage, setSettingsInitialPage] = useState<'home' | 'privacy' | 'garmin'>('home');
   const [settingsLaunchOrigin, setSettingsLaunchOrigin] = useState<DashboardLaunchOrigin>();
   const notificationsShortcutRef = useRef<View | null>(null);
   const settingsShortcutRef = useRef<View | null>(null);
@@ -163,6 +164,13 @@ export default function DashboardScreen() {
   const customShortcutRef = useRef<View | null>(null);
   const planShortcutRef = useRef<View | null>(null);
   const statsShortcutRef = useRef<View | null>(null);
+
+  useEffect(() => {
+    if (openGarminSettings !== '1') return;
+    setSettingsInitialPage('garmin');
+    setSettingsVisible(true);
+    router.setParams({ openGarminSettings: undefined });
+  }, [openGarminSettings]);
 
   useFocusEffect(
     useCallback(() => {

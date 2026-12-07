@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     Animated,
     Easing,
+    InteractionManager,
     Modal,
     Pressable,
     RefreshControl,
@@ -32,6 +33,7 @@ import MotionEntrance from '../../components/MotionEntrance';
 import { useQuestionnaire } from '../../contexts/QuestionnaireContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../service/auth';
+import { storage } from '../../service/storage';
 import { customWorkoutAPI, type UserWorkoutResponse } from '../../service/customWorkout';
 import { workoutPlanAPI } from '../../service/api';
 import { type CurrentWorkout } from '../../service/workoutPlan';
@@ -431,6 +433,13 @@ export default function StatsScreen() {
   const [showBenchmarkModal, setShowBenchmarkModal] = useState(false);
   const [startingWorkoutId, setStartingWorkoutId] = useState<number | null>(null);
   const [startingPlanKey, setStartingPlanKey] = useState<string | null>(null);
+  const [chartReady, setChartReady] = useState(false);
+  const [savedStats, setSavedStats] = useState<AggregatedStats | null>(null);
+
+  useEffect(() => {
+    const task = InteractionManager.runAfterInteractions(() => setChartReady(true));
+    return () => task.cancel();
+  }, []);
 
   useEffect(() => {
     fetchWorkoutPlan().catch(() => {});
@@ -438,24 +447,31 @@ export default function StatsScreen() {
 
   const loadActivities = useCallback(async () => {
     try {
+      const localList = ActivityStore.list();
       let backendList: BackendActivity[] = [];
       try {
         const cached = await activityAPI.getCachedFirstPage();
         if (cached?.activities && cached.activities.length > 0) {
           backendList = cached.activities;
+          // Publish the saved snapshot before any network requests so the screen
+          // can render useful stats while the complete history is refreshed.
+          setBackendActivities(backendList);
+          const cachedPlanWorkouts = (workoutPlan?.weeks ?? []).flatMap((wk) => wk.workouts ?? []);
+          setActivities(normalizeActivities(backendList, localList, [], cachedPlanWorkouts));
+          setLoading(false);
         }
       } catch {
         // continue
       }
 
-      try {
+      const historyRequest = (async () => {
         const freshList: BackendActivity[] = [];
         let cursor: string | null = null;
         let hasMore = true;
         let pages = 0;
         do {
           const previousCursor = cursor;
-          const page = await activityAPI.listPage(cursor, 1000);
+          const page = await activityAPI.listPage(cursor, 200);
           if (page.activities.length === 0) break;
           freshList.push(...page.activities);
           cursor = page.nextCursor;
@@ -466,38 +482,36 @@ export default function StatsScreen() {
           backendList = Array.from(new Map(freshList.map((activity) => [String(activity.id), activity])).values());
           setHistoryError(null);
         }
-      } catch (err) {
+      })().catch((err) => {
         setHistoryError('Unable to refresh workout history. Showing available saved activities.');
         console.warn('Could not fetch backend activities for stats:', err);
-      }
-      setBackendActivities(backendList);
+      });
 
-      const localList = ActivityStore.list();
-
-      let customList: UserWorkoutResponse[] = [];
-      try {
-        const [customRes, benchIds, planBenchList] = await Promise.all([
+      const benchmarkRequest = (async () => {
+        try {
+          const [customRes, benchIds, planBenchList] = await Promise.all([
           customWorkoutAPI.list(),
           BenchmarkStore.getBenchmarkIds(),
           PlanBenchmarkStore.getActiveBenchmarkList(),
-        ]);
-        customList = Array.isArray(customRes.data)
-          ? customRes.data
-          : ((customRes.data as any)?.results || []);
-        setCustomWorkouts(customList);
-        const serverBenchIds = customList
-          .filter((w: UserWorkoutResponse) => w.is_custom !== false && w.plan == null && Boolean(w.is_benchmark))
-          .map((w: UserWorkoutResponse) => w.id);
-        const mergedBenchIds = Array.from(new Set([...serverBenchIds, ...benchIds]));
-        setBenchmarkIds(mergedBenchIds);
-        setPlanBenchmarks(planBenchList);
-      } catch (err) {
-        console.warn('Error loading custom workouts for stats benchmarks:', err);
-        console.warn('Error loading plan benchmarks for stats:', err);
-      }
+          ]);
+          const customList = Array.isArray(customRes.data)
+            ? customRes.data
+            : ((customRes.data as any)?.results || []);
+          setCustomWorkouts(customList);
+          const serverBenchIds = customList
+            .filter((w: UserWorkoutResponse) => w.is_custom !== false && w.plan == null && Boolean(w.is_benchmark))
+            .map((w: UserWorkoutResponse) => w.id);
+          setBenchmarkIds(Array.from(new Set([...serverBenchIds, ...benchIds])));
+          setPlanBenchmarks(planBenchList);
+          return customList;
+        } catch (err) {
+          console.warn('Error loading custom workouts for stats benchmarks:', err);
+          console.warn('Error loading plan benchmarks for stats:', err);
+          return [] as UserWorkoutResponse[];
+        }
+      })();
 
       // Collect plan workouts from training plan
-      const planWorkoutsList: CurrentWorkout[] = [];
       let currentPlan = workoutPlan;
       if (!currentPlan) {
         try {
@@ -509,6 +523,7 @@ export default function StatsScreen() {
           // No current plan
         }
       }
+      const planWorkoutsList: CurrentWorkout[] = [];
       if (currentPlan?.weeks) {
         for (const wk of currentPlan.weeks) {
           if (Array.isArray(wk.workouts)) {
@@ -522,9 +537,12 @@ export default function StatsScreen() {
       // 2. Local activities
       // 3. Custom workouts
       // 4. Training plan workouts
+      const [customList] = await Promise.all([benchmarkRequest, historyRequest]);
+      setBackendActivities(backendList);
       const unified = normalizeActivities(backendList, localList, customList, planWorkoutsList);
       setActivities(unified);
     } catch (e) {
+      setHistoryError('Unable to refresh workout history. Showing available saved activities.');
       console.warn('Error loading stats activities:', e);
     } finally {
       setLoading(false);
@@ -535,7 +553,7 @@ export default function StatsScreen() {
   /* eslint-disable react-hooks/immutability */
   useFocusEffect(
     useCallback(() => {
-      loadActivities();
+      const task = InteractionManager.runAfterInteractions(() => loadActivities());
       BenchmarkStore.getBenchmarkIds().then((ids) => {
         setBenchmarkIds((prev) => Array.from(new Set([...prev, ...ids])));
       });
@@ -547,6 +565,7 @@ export default function StatsScreen() {
         setPlanBenchmarks(Object.values(assignments).filter((a) => a && a.isBenchmark));
       });
       return () => {
+        task.cancel();
         unsub();
         unsubPlan();
       };
@@ -828,8 +847,34 @@ export default function StatsScreen() {
     ) {
       return cached.stats;
     }
+    if (activities.length === 0 && savedStats) return savedStats;
     return calculatePeriodStats(activities, period, selectedYear, selectedMonth, selectedWeekMonday);
-  }, [activities, period, selectedYear, selectedMonth, selectedWeekMonday, periodStatsCache]);
+  }, [activities, period, selectedYear, selectedMonth, selectedWeekMonday, periodStatsCache, savedStats]);
+
+  const statsCacheKey = useMemo(() => {
+    const userKey = user?.id == null ? 'anonymous' : String(user.id);
+    return `stats_summary_v1_${userKey}_${period}_${selectedYear}_${selectedMonth}_${selectedWeekMonday.toISOString().slice(0, 10)}`;
+  }, [period, selectedMonth, selectedWeekMonday, selectedYear, user?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSavedStats(null);
+    storage.getItem(statsCacheKey).then((raw) => {
+      if (!raw || cancelled) return;
+      const parsed = JSON.parse(raw) as AggregatedStats;
+      parsed.chartData = parsed.chartData.map((point) => ({
+        ...point,
+        targetDate: point.targetDate ? new Date(point.targetDate) : undefined,
+      }));
+      if (!cancelled) setSavedStats(parsed);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [statsCacheKey]);
+
+  useEffect(() => {
+    if (activities.length === 0) return;
+    storage.setItem(statsCacheKey, JSON.stringify(stats)).catch(() => {});
+  }, [activities.length, stats, statsCacheKey]);
 
   useEffect(() => {
     if (reduceMotion) {
@@ -1164,15 +1209,6 @@ export default function StatsScreen() {
     });
   };
 
-  if (loading && activities.length === 0) {
-    return (
-      <SafeAreaView style={[styles.safeArea, { alignItems: 'center', justifyContent: 'center' }]} edges={['top', 'left', 'right']}>
-        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? '#0A0A0C' : '#F8FAFC'} />
-        <RunningLoader size={64} label="Loading your running statistics..." />
-      </SafeAreaView>
-    );
-  }
-
   return (
     <View style={{ flex: 1 }}>
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -1350,7 +1386,8 @@ export default function StatsScreen() {
           )}
 
           <View style={styles.chartArea}>
-            <View style={styles.barsRow}>
+            {!chartReady ? <View style={styles.barsRow} /> : null}
+            {chartReady && <View style={styles.barsRow}>
               {stats.chartData.map((bar, index) => {
                 const isSelected = activePoint?.key === bar.key;
                 const ratio = stats.chartMax > 0 ? bar.value / stats.chartMax : 0;
@@ -1374,7 +1411,7 @@ export default function StatsScreen() {
                   />
                 );
               })}
-            </View>
+            </View>}
           </View>
         </View>
         </MotionEntrance>

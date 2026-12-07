@@ -40,6 +40,7 @@ export type SubscriptionPlan = {
   status: string;
   pricing: SubscriptionPricing[];
   features: SubscriptionFeature[];
+  expiry_years?: number;
   created_at: string;
   updated_at: string;
 };
@@ -57,8 +58,17 @@ export type UserSubscription = {
   trial_days: number;
   is_recurring: boolean;
   auto_renew: boolean;
+  cancel_at_period_end: boolean;
+  provider_cancel_scheduled_at: string | null;
   plan_name_snapshot: string;
   plan_slug_snapshot: string;
+  billing_email: string;
+  gst_registered: boolean;
+  gst_company_name: string;
+  gstin: string;
+  billing_address: string;
+  billing_state_code: string;
+  billing_postal_code: string;
   started_at: string | null;
   trial_started_at: string | null;
   trial_ends_at: string | null;
@@ -82,6 +92,53 @@ export type UserSubscription = {
   updated_at: string;
 };
 
+export type SubscriptionBillingDetails = {
+  billing_email: string;
+  billing_state_code: string;
+  gst_registered: boolean;
+  gst_declaration_accepted: boolean;
+  gst_company_name: string;
+  gstin: string;
+  billing_address: string;
+  billing_postal_code: string;
+};
+
+export type SubscriptionGSTState = {
+  code: string;
+  name: string;
+};
+
+export type SubscriptionCheckoutValidation = {
+  gst_validation: 'format_only' | string;
+  gst_validation_notice: string;
+  plan_name: string;
+  currency: string;
+  tax: {
+    tax_type: string;
+    taxable_amount: string;
+    igst: string;
+    cgst: string;
+    sgst: string;
+    total: string;
+  };
+};
+
+export type SubscriptionFeatureEntitlement = {
+  feature_key: string;
+  feature_configured: boolean;
+  entitled: boolean;
+  paywall: boolean;
+  available_plans: SubscriptionPlan[];
+};
+
+export type CurrentSubscriptionResponse = {
+  subscription: UserSubscription | null;
+  developer_access?: boolean;
+  trial_eligible?: boolean;
+  user_email?: string;
+  allow_immediate_cancellation?: boolean;
+};
+
 export type SubscriptionCheckout =
   | { mode: 'payment'; order: { id: string; amount: number; currency: string } }
   | { mode: 'subscription'; subscription_id: string; subscription?: { id: string } }
@@ -95,17 +152,32 @@ export type CreateSubscriptionResponse = {
 
 export const subscriptionAPI = {
   getPlans: () => api.get<SubscriptionPlan[]>('/subscriptions/plans/'),
-  getCurrent: () => api.get<{ subscription: UserSubscription | null }>('/subscriptions/current-subscription-plan/'),
-  create: (planId: number, pricingId: number) =>
+  getCurrent: () => api.get<CurrentSubscriptionResponse>('/subscriptions/current-subscription-plan/'),
+  getGSTConfirmation: () => api.get<{ gst_confirmation_text: string }>('/subscriptions/gst-confirmation/'),
+  getGSTStates: () => api.get<SubscriptionGSTState[]>('/subscriptions/gst-states/'),
+  validateCheckout: (planId: number, pricingId: number, billingDetails: SubscriptionBillingDetails) =>
+    api.post<SubscriptionCheckoutValidation>('/subscriptions/checkout/validate/', {
+      plan_id: planId,
+      pricing_id: pricingId,
+      ...billingDetails,
+    }),
+  checkEntitlement: (featureKey: string) =>
+    api.get<SubscriptionFeatureEntitlement>('/subscriptions/entitlements/check/', {
+      params: { feature_key: featureKey },
+    }),
+  create: (planId: number, pricingId: number, billingDetails: SubscriptionBillingDetails) =>
     api.post<CreateSubscriptionResponse>('/subscriptions/create/', {
       plan_id: planId,
       pricing_id: pricingId,
+      ...billingDetails,
     }),
   verify: (payload:
     | { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }
     | { razorpay_subscription_id: string; razorpay_payment_id: string; razorpay_signature: string }) =>
     api.post<{ subscription: UserSubscription }>('/subscriptions/verify/', payload),
   cancel: (id: number) => api.post<{ subscription: UserSubscription }>(`/subscriptions/${id}/cancel/`),
+  cancelImmediately: (id: number) =>
+    api.post<{ subscription: UserSubscription }>(`/subscriptions/${id}/cancel-immediately/`),
   downloadInvoice: async () => {
     const token = await storage.getItem(storage.KEYS.ACCESS_TOKEN);
     const directory = FileSystem.cacheDirectory;

@@ -33,6 +33,7 @@ import { getBackendErrorMessage, resolveApiUrl } from "../../../service/api";
 import { useAuth } from "../../../service/auth";
 import {
   connectionsAPI,
+  canDeleteSocialComment,
   extractApiResults,
   getOnlyMeDefaultAudience,
   socialAPI,
@@ -612,7 +613,7 @@ export default function RunnerProfileScreen() {
   }, []);
 
   const deleteComment = useCallback((comment: SocialComment, onDeleted?: () => void) => {
-    if (!comment.can_delete || !commentPost) return;
+    if (!commentPost || !canDeleteSocialComment(comment, user?.id, commentPost.author.id)) return;
     Alert.alert("Delete comment?", "This comment will be removed.", [
       { text: "Cancel", style: "cancel" },
       {
@@ -632,11 +633,7 @@ export default function RunnerProfileScreen() {
             }
             patchPost(commentPost.id, { comment_count: Math.max(0, previousCount - removedCount) });
             try {
-              const response = await socialAPI.deleteComment(commentPost.id, comment.id);
-              const authoritativeCount = response.data?.data?.comment_count;
-              if (Number.isFinite(authoritativeCount)) {
-                patchPost(commentPost.id, { comment_count: authoritativeCount });
-              }
+              await socialAPI.deleteComment(comment.id);
               onDeleted?.();
             } catch (deleteError) {
               if (parentId === null) {
@@ -653,7 +650,7 @@ export default function RunnerProfileScreen() {
         },
       },
     ]);
-  }, [commentPost, patchPost]);
+  }, [commentPost, patchPost, user?.id]);
 
   const sharePost = useCallback(async (post: SocialPost) => {
     if (post.visibility !== "PUBLIC" && post.visibility !== "ALL") {
@@ -1092,7 +1089,7 @@ export default function RunnerProfileScreen() {
           if (!comment.can_edit) {
             buttons.push({ text: "Report comment", onPress: () => beginReport("COMMENT", comment.id) });
           }
-          if (comment.can_delete) {
+          if (canDeleteSocialComment(comment, user?.id, commentPost?.author.id)) {
             buttons.push({ text: "Delete comment", style: "destructive", onPress: () => deleteComment(comment, onDeleted) });
           }
           Alert.alert("Comment options", "Choose an action for this comment.", buttons);

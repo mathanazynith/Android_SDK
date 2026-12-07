@@ -32,6 +32,25 @@ module.exports = () => {
       (config) =>
         withAndroidManifest(config, (manifestConfig) => {
           const application = manifestConfig.modResults.manifest.application?.[0];
+          const mainActivity = application?.activity?.find(
+            (activity) => activity.$?.["android:name"] === ".MainActivity"
+          );
+          if (mainActivity) {
+            const intentFilters = mainActivity["intent-filter"] ?? (mainActivity["intent-filter"] = []);
+            const hasGarminScheme = intentFilters.some((intentFilter) =>
+              intentFilter.data?.some((item) => item.$?.["android:scheme"] === "garmin")
+            );
+            if (!hasGarminScheme) {
+              intentFilters.push({
+                action: [{ $: { "android:name": "android.intent.action.VIEW" } }],
+                category: [
+                  { $: { "android:name": "android.intent.category.DEFAULT" } },
+                  { $: { "android:name": "android.intent.category.BROWSABLE" } },
+                ],
+                data: [{ $: { "android:scheme": "garmin" } }],
+              });
+            }
+          }
           const channelMetadata = application?.["meta-data"]?.find(
             (metadata) =>
               metadata.$?.["android:name"] ===
