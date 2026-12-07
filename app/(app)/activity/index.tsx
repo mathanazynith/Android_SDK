@@ -82,7 +82,8 @@ const getNormalizedActivityType = (activityType: string): 'Run' | 'Walk' =>
   activityType.toLowerCase() === 'walk' ? 'Walk' : 'Run';
 
 type ActivityGroupMode = 'month' | 'week';
-type FilterPopover = 'type' | 'date' | 'distance';
+type ActivitySourceFilter = 'all' | 'garmin' | 'zyrun' | 'gpx';
+type FilterPopover = 'type' | 'date' | 'distance' | 'source';
 type ActivityMenuAnchor = { x: number; y: number; width: number; height: number };
 type ActivityMenuPosition = {
   left: number;
@@ -115,6 +116,21 @@ const activityDistanceOptions: { label: string; value: ActivityDistanceFilter }[
   { label: '100 m to 1 km', value: 'under1000' },
   { label: 'Over 1 km', value: 'over1000' },
 ];
+
+const activitySourceOptions: { label: string; value: ActivitySourceFilter }[] = [
+  { label: 'All sources', value: 'all' },
+  { label: 'Garmin', value: 'garmin' },
+  { label: 'ZyRun', value: 'zyrun' },
+  { label: 'GPX', value: 'gpx' },
+];
+
+const matchesActivitySource = (source: BackendActivity['source'], filter: ActivitySourceFilter) => {
+  if (filter === 'all') return true;
+  const normalizedSource = source?.toUpperCase();
+  if (filter === 'garmin') return normalizedSource === 'GARMIN';
+  if (filter === 'gpx') return normalizedSource === 'GPX';
+  return normalizedSource !== 'GARMIN' && normalizedSource !== 'GPX';
+};
 
 const formatDateLabel = (value: Date | null) => {
   if (!value) return 'Select date';
@@ -295,7 +311,7 @@ const FilterTile = memo(function FilterTile({
   showChevron = true,
 }: {
   label: string;
-  icon: keyof typeof MaterialCommunityIcons['glyphMap'];
+  icon?: keyof typeof MaterialCommunityIcons['glyphMap'];
   onPress: () => void;
   anchorRef: { current: View | null };
   accentColor: string;
@@ -319,7 +335,7 @@ const FilterTile = memo(function FilterTile({
         },
       ]}
     >
-      <MaterialCommunityIcons name={icon} size={14} color={isActive ? '#000000' : primaryTextColor} />
+      {icon ? <MaterialCommunityIcons name={icon} size={14} color={isActive ? '#000000' : primaryTextColor} /> : null}
       <Text numberOfLines={1} style={[styles.filterBarText, { color: isActive ? '#000000' : '#2196F3' }]}>
         {label}
       </Text>
@@ -642,7 +658,26 @@ const ActivityCard = memo(function ActivityCard({
         disabled={busy}
       >
         <View style={styles.cardDetails}>
-          <Text style={[styles.activityType, { color: colors.text }]}>{activityName}</Text>
+          <View style={styles.activityTypeRow}>
+            <Text style={[styles.activityType, { color: colors.text }]}>{activityName}</Text>
+            {(activity.source?.toUpperCase() === 'GARMIN' || activity.source?.toUpperCase() === 'GPX') && (
+              <View
+                accessibilityLabel={activity.source?.toUpperCase() === 'GARMIN' ? 'From Garmin' : 'From GPX'}
+                style={[styles.activitySourceLabel, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              >
+                <View style={[styles.activitySourceIcon, { backgroundColor: colors.primary + '1A' }]}>
+                  <MaterialCommunityIcons
+                    name={activity.source?.toUpperCase() === 'GARMIN' ? 'watch' : 'file-import'}
+                    size={15}
+                    color={colors.primary}
+                  />
+                </View>
+                <Text style={[styles.activitySourceText, { color: colors.textSecondary }]}>
+                  {activity.source?.toUpperCase() === 'GARMIN' ? 'From Garmin' : 'From GPX'}
+                </Text>
+              </View>
+            )}
+          </View>
           <Text
             style={[styles.distance, { color: colors.primary }]}
             numberOfLines={1}
@@ -853,6 +888,7 @@ export default function ActivityScreen() {
   const [selectedDateFilter, setSelectedDateFilter] = useState<ActivityDateFilter>('all');
   const [filterDate, setFilterDate] = useState(() => new Date());
   const [selectedDistanceRange, setSelectedDistanceRange] = useState<ActivityDistanceFilter>('all');
+  const [selectedSource, setSelectedSource] = useState<ActivitySourceFilter>('all');
   const [showNativeDatePicker, setShowNativeDatePicker] = useState(false);
   const [datePickerLaunchOrigin, setDatePickerLaunchOrigin] = useState<DashboardLaunchOrigin>();
   const [loading, setLoading] = useState(true);
@@ -914,6 +950,7 @@ export default function ActivityScreen() {
   const typeFilterAnchorRef = useRef<View>(null);
   const dateFilterAnchorRef = useRef<View>(null);
   const distanceFilterAnchorRef = useRef<View>(null);
+  const sourceFilterAnchorRef = useRef<View>(null);
   const datePickerAnchorRef = useRef<View>(null);
   const deleteSelectedButtonRef = useRef<View>(null);
   const saveRouteActionRef = useRef<View>(null);
@@ -926,7 +963,7 @@ export default function ActivityScreen() {
 
   useEffect(() => {
     activityListRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [filterDate, selectedDateFilter, selectedDistanceRange, selectedType]);
+  }, [filterDate, selectedDateFilter, selectedDistanceRange, selectedSource, selectedType]);
 
   useEffect(() => {
     if (activeAccountIdRef.current === userId) return;
@@ -1257,7 +1294,7 @@ export default function ActivityScreen() {
 
   useEffect(() => {
     const filterStart = getDateFilterStart(selectedDateFilter, filterDate, weekStartDay);
-    const needsFullHistory = selectionMode || selectedType !== 'All types' || selectedDistanceRange !== 'all';
+    const needsFullHistory = selectionMode || selectedType !== 'All types' || selectedDistanceRange !== 'all' || selectedSource !== 'all';
     if ((filterStart === null && !needsFullHistory) || !hasMore || loading || loadingMore) return;
     if (filterStart !== null && historyIsLoadedThroughDate(activities, filterStart)) return;
 
@@ -1265,7 +1302,7 @@ export default function ActivityScreen() {
     if (dateFilterAutoLoadKeyRef.current === attemptKey) return;
     dateFilterAutoLoadKeyRef.current = attemptKey;
     void loadMore();
-  }, [activities, filterDate, hasMore, loadMore, loading, loadingMore, selectedDateFilter, selectedDistanceRange, selectedType, selectionMode, weekStartDay]);
+  }, [activities, filterDate, hasMore, loadMore, loading, loadingMore, selectedDateFilter, selectedDistanceRange, selectedSource, selectedType, selectionMode, weekStartDay]);
 
   const visibleActivities = useMemo(() => {
     if (activeAccountIdRef.current !== userId) return [];
@@ -1283,8 +1320,12 @@ export default function ActivityScreen() {
       filtered = filtered.filter((activity) => matchesDistanceRange(activity, selectedDistanceRange));
     }
 
+    if (selectedSource !== 'all') {
+      filtered = filtered.filter((activity) => matchesActivitySource(activity.source, selectedSource));
+    }
+
     return sortActivities(filtered);
-  }, [activities, filterDate, selectedDateFilter, selectedDistanceRange, selectedType, userId, weekStartDay]);
+  }, [activities, filterDate, selectedDateFilter, selectedDistanceRange, selectedSource, selectedType, userId, weekStartDay]);
 
   const activityRows = useMemo(
     () => buildActivityRows(visibleActivities, groupMode),
@@ -1706,9 +1747,11 @@ export default function ActivityScreen() {
 
   const hasActiveHistoryFilters = selectedType !== 'All types'
     || selectedDateFilter !== 'all'
-    || selectedDistanceRange !== 'all';
+    || selectedDistanceRange !== 'all'
+    || selectedSource !== 'all';
   const hasVisibleAppliedFilterChips = selectedType !== 'All types'
-    || selectedDistanceRange !== 'all';
+    || selectedDistanceRange !== 'all'
+    || selectedSource !== 'all';
   const totalWorkoutsDisplay = useMemo(() => {
     if (hasActiveHistoryFilters) {
       const visibleCount = visibleActivities.length.toLocaleString();
@@ -1723,6 +1766,7 @@ export default function ActivityScreen() {
     setSelectedType('All types');
     setSelectedDateFilter('all');
     setSelectedDistanceRange('all');
+    setSelectedSource('all');
     setFilterDate(new Date());
   }, []);
 
@@ -1738,6 +1782,7 @@ export default function ActivityScreen() {
       selectedDateFilter,
       filterDate,
       selectedDistanceRange,
+      selectedSource,
       visibleActivities,
     }),
     [
@@ -1749,6 +1794,7 @@ export default function ActivityScreen() {
       selectedActivityIds,
       selectedDateFilter,
       selectedDistanceRange,
+      selectedSource,
       selectedType,
       selectionMode,
       visibleActivities,
@@ -1875,6 +1921,17 @@ export default function ActivityScreen() {
               primaryTextColor={colors.text}
               isActive={selectedDistanceRange !== 'all'}
             />
+            <FilterTile
+              label={activitySourceOptions.find((option) => option.value === selectedSource)?.label ?? 'All sources'}
+              icon={selectedSource === 'garmin' ? 'watch' : selectedSource === 'gpx' ? 'file-import' : undefined}
+              onPress={() => openFilterPopover('source', sourceFilterAnchorRef, 190)}
+              anchorRef={sourceFilterAnchorRef}
+              accentColor={colors.primary}
+              surfaceColor={colors.surface}
+              borderColor={colors.border}
+              primaryTextColor={colors.text}
+              isActive={selectedSource !== 'all'}
+            />
           </View>
           {hasVisibleAppliedFilterChips && (
             <View style={styles.appliedFiltersRow}>
@@ -1889,6 +1946,22 @@ export default function ActivityScreen() {
                     accessibilityLabel="Remove activity type filter"
                     hitSlop={6}
                     onPress={() => setSelectedType('All types')}
+                    style={styles.appliedFilterRemove}
+                  >
+                    <Feather name="x" size={13} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              {selectedSource !== 'all' && (
+                <View style={[styles.appliedFilterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text numberOfLines={1} style={[styles.appliedFilterText, { color: colors.text }]}>
+                    {activitySourceOptions.find((option) => option.value === selectedSource)?.label ?? selectedSource}
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove activity source filter"
+                    hitSlop={6}
+                    onPress={() => setSelectedSource('all')}
                     style={styles.appliedFilterRemove}
                   >
                     <Feather name="x" size={13} color={colors.textSecondary} />
@@ -1923,6 +1996,44 @@ export default function ActivityScreen() {
           )}
         </View>
       </MotionEntrance>
+
+      <Modal transparent visible={activeFilterPopover === 'source'} animationType="none" onShow={animateFilterPopoverIn} onRequestClose={closeFilterPopover}>
+        <Reanimated.View style={[styles.filterPopoverBackdrop, filterPopoverBackdropAnimatedStyle]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close activity source filter" onPress={closeFilterPopover} style={StyleSheet.absoluteFill} />
+          <View style={{ position: 'absolute', left: filterPopoverPosition.left, top: filterPopoverPosition.top, width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight }}>
+            <Reanimated.View style={[{
+              width: filterPopoverPosition.width,
+              maxHeight: filterPopoverPosition.maxHeight,
+              transformOrigin: [`${filterPopoverPosition.originXPercent}%`, `${filterPopoverPosition.originYPercent}%`, 0],
+            }, filterPopoverAnimatedStyle]}>
+              <View style={[styles.filterPopoverCard, { width: filterPopoverPosition.width, maxHeight: filterPopoverPosition.maxHeight, backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <ScrollView style={[styles.filterPopoverScroll, { maxHeight: filterPopoverPosition.maxHeight }]} contentContainerStyle={styles.filterPopoverScrollContent} showsVerticalScrollIndicator={false}>
+                  {activitySourceOptions.map((option) => {
+                    const active = selectedSource === option.value;
+                    return (
+                      <TouchableOpacity
+                        key={option.value}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        activeOpacity={0.8}
+                        onPress={() => { setSelectedSource(option.value); closeFilterPopover(); }}
+                        style={[styles.optionRow, { backgroundColor: active ? colors.selected : 'transparent' }]}
+                      >
+                        <View style={styles.sourceOptionLabel}>
+                          {option.value === 'garmin' && <MaterialCommunityIcons name="watch" size={16} color={active ? colors.primary : colors.textSecondary} />}
+                          {option.value === 'gpx' && <MaterialCommunityIcons name="file-import" size={16} color={active ? colors.primary : colors.textSecondary} />}
+                          <Text style={[styles.optionText, { color: active ? colors.primary : colors.text }]}>{option.label}</Text>
+                        </View>
+                        {active && <Feather name="check" size={16} color={colors.primary} />}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            </Reanimated.View>
+          </View>
+        </Reanimated.View>
+      </Modal>
 
       {selectionMode && (
         <Animated.View
@@ -2507,6 +2618,11 @@ const styles = StyleSheet.create({
   cardCheckboxMotion: { position: 'absolute', top: 7, right: 7, zIndex: 2 },
   cardCheckbox: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
   cardDetails: { flex: 1, minWidth: 0, paddingRight: 8 },
+  activityTypeRow: { minHeight: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  activitySourceLabel: { minHeight: 27, flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderRadius: 10, paddingHorizontal: 5, paddingVertical: 2, flexShrink: 0 },
+  activitySourceIcon: { width: 20, height: 20, borderRadius: 7, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  activitySourceText: { fontSize: 11, fontWeight: '600' },
+  sourceOptionLabel: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   activityType: { color: '#F7F7F7', fontSize: 14, lineHeight: 17, fontWeight: '800' },
   distance: { color: '#35C72B', fontSize: 20, lineHeight: 24, fontWeight: '900', marginTop: 1 },
   metricSummaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },
