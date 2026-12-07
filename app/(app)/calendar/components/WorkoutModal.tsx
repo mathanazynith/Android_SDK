@@ -1,10 +1,11 @@
 import { Alert } from '@/components/ThemedAlert';
-import { Ionicons } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from 'react-native-reanimated';
+import Svg, { Circle, Line, Path } from 'react-native-svg';
 import BenchmarkBadgeIcon from '../../../../components/BenchmarkBadgeIcon';
 import { usePauseSettings } from '../../../../contexts/PauseSettingsContext';
 import { useTheme } from '../../../../contexts/ThemeContext';
@@ -28,6 +29,104 @@ interface WorkoutModalProps {
     assignment?: PlanBenchmarkAssignment,
     workoutDbId?: number
   ) => void;
+}
+
+function StepSilhouette({
+  type,
+  size = 18,
+  color,
+}: {
+  type: 'warmup' | 'run' | 'cooldown';
+  size?: number;
+  color: string;
+}) {
+  if (type === 'warmup') {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Circle cx="15" cy="6.8" r="2" stroke={color} strokeWidth={1.75} />
+        <Path
+          d="M16.2 3.2 C12.5 2.8, 9.6 5.2, 8.6 9.2 L7.2 13.8 L3.6 20.4"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M7.6 13.8 L12.6 16.2 L15.4 20.6"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M11.6 9.5 L14 12.6 L11.5 15"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    );
+  }
+
+  if (type === 'run') {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Line x1="2.5" y1="12.5" x2="6" y2="12.5" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+        <Line x1="1.8" y1="15" x2="5.5" y2="15" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+        <Line x1="3" y1="17.5" x2="6" y2="17.5" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+        <Circle cx="15.2" cy="4.6" r="2" stroke={color} strokeWidth={1.75} />
+        <Path
+          d="M9.2 10.6 L11.2 8.2 L14.4 8.6 L16.2 11.2 L18.8 10"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M13.5 8.8 L11.8 14.2 L8.2 19.6"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Path
+          d="M11.8 14.2 L15.4 16 L14.6 20.4"
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    );
+  }
+
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx="13.2" cy="4.6" r="2" stroke={color} strokeWidth={1.75} />
+      <Path
+        d="M9.4 12.8 L10.6 9.2 L13.4 8.6 L15.6 10.8 L17.6 11.8"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M12.6 8.8 L11.6 14.4 L8.8 20.6"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M11.6 14.4 L14.2 17.2 L15.4 20.6"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
 }
 
 const isSegmentType = (segment: WorkoutSegment, type: 'warmup' | 'cooldown') => {
@@ -68,6 +167,12 @@ type PageSegmentRow = {
   title: string;
   recovery?: string;
   note?: string;
+  isRepeatLoop?: boolean;
+  repeatCount?: number;
+  effortPrimary?: string;
+  effortMeta?: string;
+  pace?: string;
+  category?: 'warmup' | 'run' | 'cooldown';
 };
 
 const getPageSegmentRows = (segments: WorkoutSegment[], fallbackSteps: string[]): PageSegmentRow[] => {
@@ -76,40 +181,53 @@ const getPageSegmentRows = (segments: WorkoutSegment[], fallbackSteps: string[])
       key: `step-${index}`,
       label: `Step ${index + 1}`,
       title: step,
+      category: 'run',
     }));
   }
 
-  return segments.flatMap((segment, segmentIndex) => {
+  return segments.map((segment, segmentIndex) => {
     const repeatCount = Number.isFinite(segment.repeats)
       ? Math.max(1, Math.floor(segment.repeats))
       : 1;
-    const canExpandRepeats = repeatCount > 1
+    const isRepeatLoop = repeatCount > 1
       && !isSegmentType(segment, 'warmup')
       && !isSegmentType(segment, 'cooldown');
 
-    if (canExpandRepeats) {
-      return Array.from({ length: repeatCount }, (_, repeatIndex) => ({
-        key: `segment-${segmentIndex}-rep-${repeatIndex}`,
-        label: `Rep ${repeatIndex + 1}`,
+    if (isRepeatLoop) {
+      return {
+        key: `segment-${segmentIndex}`,
+        label: `${repeatCount}x`,
         title: segmentTitle({ ...segment, repeats: 1 }) || segment.notes || 'Workout interval',
-        recovery: repeatIndex < repeatCount - 1 ? segment.rest || undefined : undefined,
+        recovery: segment.rest || undefined,
         note: segment.notes || undefined,
-      }));
+        isRepeatLoop: true,
+        repeatCount,
+        effortPrimary: [segment.distance, segment.duration].filter(Boolean).join(' · ') || segment.notes || 'Interval',
+        effortMeta: segment.notes || segment.type || 'Effort',
+        pace: segment.pace || undefined,
+        category: 'run',
+      };
     }
 
-    const label = isSegmentType(segment, 'warmup')
-      ? 'Warm-up'
+    const category: 'warmup' | 'run' | 'cooldown' = isSegmentType(segment, 'warmup')
+      ? 'warmup'
       : isSegmentType(segment, 'cooldown')
-        ? 'Cool-down'
-        : segment.type || 'Workout';
+        ? 'cooldown'
+        : 'run';
+    const label = category === 'warmup'
+      ? 'Warm Up'
+      : category === 'cooldown'
+        ? 'Cool Down'
+        : 'Effort';
 
-    return [{
+    return {
       key: `segment-${segmentIndex}`,
       label,
       title: segmentTitle(segment) || segment.notes || label,
       recovery: segment.rest || undefined,
       note: segment.notes || undefined,
-    }];
+      category,
+    };
   });
 };
 
@@ -142,7 +260,7 @@ export default function WorkoutModal({
   presentation = 'modal',
   onUpdateBenchmark,
 }: WorkoutModalProps) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const { height: windowHeight } = useWindowDimensions();
   const compactPage = windowHeight < 760;
   const reduceMotion = useReducedMotion();
@@ -810,42 +928,205 @@ export default function WorkoutModal({
               <View style={styles.pageInfoBlock}>
                 <Text style={[styles.pageSectionTitle, { color: colors.text }]}>Segments</Text>
                 <View style={styles.pageSegmentsList}>
-                  {pageSegmentRows.map((row) => (
-                    <View
-                      key={row.key}
-                      style={[
-                        styles.pageSegmentRow,
-                        { backgroundColor: colors.surface, borderColor: colors.border },
-                      ]}
-                    >
-                      <View style={[styles.pageSegmentBadge, { backgroundColor: colors.selected }]}>
-                        <Text style={[styles.pageSegmentLabel, { color: colors.primary }]}>{row.label}</Text>
-                      </View>
-                      <View style={styles.pageSegmentCopy}>
-                        <Text style={[styles.pageSegmentTitle, { color: colors.text }]}>{row.title}</Text>
-                        {(row.recovery || row.note) && (
-                          <View style={styles.pageSegmentMeta}>
-                            {row.recovery && (
-                              <>
-                                <Ionicons name="time-outline" size={13} color={colors.textSecondary} />
-                                <Text style={[styles.pageSegmentSubtitle, { color: colors.textSecondary }]}>
-                                  {row.recovery} recovery
-                                </Text>
-                              </>
-                            )}
-                            {row.recovery && row.note && (
-                              <View style={[styles.pageSegmentMetaDivider, { backgroundColor: colors.border }]} />
-                            )}
-                            {row.note && (
-                              <Text style={[styles.pageSegmentSubtitle, styles.pageSegmentNote, { color: colors.textSecondary }]}>
-                                {row.note}
-                              </Text>
-                            )}
+                  {pageSegmentRows.map((row) => {
+                    if (row.isRepeatLoop) {
+                      return (
+                        <View key={row.key} style={styles.timelineStepRow}>
+                          <View style={styles.timelineRail}>
+                            <View
+                              style={[
+                                styles.timelineIconCircle,
+                                {
+                                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                                  borderColor: 'rgba(16, 185, 129, 0.45)',
+                                },
+                              ]}
+                            >
+                              <Feather name="repeat" size={16} color="#10B981" />
+                            </View>
+                            <View
+                              style={[
+                                styles.timelineConnector,
+                                { backgroundColor: 'rgba(16, 185, 129, 0.35)' },
+                              ]}
+                            />
                           </View>
-                        )}
+
+                          <View
+                            style={[
+                              styles.repeatLoopBox,
+                              {
+                                flex: 1,
+                                backgroundColor: isDark ? '#0C1912' : colors.surfaceRaised,
+                                borderColor: isDark ? 'rgba(16, 185, 129, 0.28)' : 'rgba(16, 185, 129, 0.35)',
+                              },
+                            ]}
+                          >
+                            {/* Repeat Loop Header */}
+                            <View style={styles.repeatLoopHeaderRow}>
+                              <View style={styles.repeatLoopHeaderLeft}>
+                                <Text style={styles.repeatLoopTitle}>REPEAT LOOP</Text>
+                                <View
+                                  style={[
+                                    styles.repeatCountPill,
+                                    {
+                                      backgroundColor: isDark ? 'rgba(16, 185, 129, 0.12)' : 'rgba(16, 185, 129, 0.14)',
+                                      borderColor: isDark ? 'rgba(16, 185, 129, 0.42)' : 'rgba(16, 185, 129, 0.5)',
+                                    },
+                                  ]}
+                                >
+                                  <Text style={[styles.repeatCountText, { color: colors.text }]}>
+                                    {row.repeatCount}x
+                                  </Text>
+                                </View>
+                              </View>
+                            </View>
+
+                            {/* Effort Inner Card */}
+                            <View
+                              style={[
+                                styles.repeatInnerCard,
+                                {
+                                  backgroundColor: isDark ? 'rgba(255, 255, 255, 0.025)' : colors.surface,
+                                  borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : colors.border,
+                                },
+                              ]}
+                            >
+                              <View style={styles.repeatInnerTopRow}>
+                                <View style={styles.effortBadgePill}>
+                                  <Text style={styles.effortBadgeText}>Effort</Text>
+                                </View>
+                                <Text style={[styles.repeatInnerPrimary, { color: colors.text }]} numberOfLines={1}>
+                                  {row.effortPrimary}
+                                </Text>
+                              </View>
+                              <Text style={styles.repeatInnerMeta} numberOfLines={2}>
+                                <Text style={{ color: colors.text, fontWeight: '700' }}>{row.effortMeta}</Text>
+                                {row.pace ? (
+                                  <Text style={{ color: '#10B981', fontWeight: '600' }}>
+                                    {'  •  '}{row.pace}
+                                  </Text>
+                                ) : null}
+                              </Text>
+                            </View>
+
+                            {/* Rest Inner Card */}
+                            {row.recovery ? (
+                              <View
+                                style={[
+                                  styles.repeatInnerCard,
+                                  {
+                                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.025)' : colors.surface,
+                                    borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : colors.border,
+                                  },
+                                ]}
+                              >
+                                <View style={styles.repeatInnerTopRow}>
+                                  <View style={[styles.restBadgePill, { borderColor: isDark ? 'rgba(142, 142, 147, 0.35)' : colors.border }]}>
+                                    <Text style={[styles.restBadgeText, { color: isDark ? '#D1D5DB' : colors.textSecondary }]}>Rest</Text>
+                                  </View>
+                                  <Text style={[styles.repeatInnerPrimary, { color: colors.text }]} numberOfLines={1}>
+                                    {row.recovery}
+                                  </Text>
+                                </View>
+                                <Text style={styles.repeatInnerMeta} numberOfLines={1}>
+                                  <Text style={{ color: colors.text, fontWeight: '700' }}>Recovery</Text>
+                                  <Text style={{ color: '#10B981', fontWeight: '600' }}>
+                                    {'  •  Walk / Jog'}
+                                  </Text>
+                                </Text>
+                              </View>
+                            ) : null}
+
+                            {row.recovery ? (
+                              <Text style={[styles.finishOnLastHint, { color: colors.textSecondary }]}>
+                                Finish on last effort
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      );
+                    }
+
+                    const badgeColor = row.category === 'warmup'
+                      ? '#FF453A'
+                      : row.category === 'cooldown'
+                        ? '#0A84FF'
+                        : '#10B981';
+                    const silhouetteType: 'warmup' | 'run' | 'cooldown' = row.category || 'run';
+
+                    return (
+                      <View key={row.key} style={styles.timelineStepRow}>
+                        <View style={styles.timelineRail}>
+                          <View
+                            style={[
+                              styles.timelineIconCircle,
+                              {
+                                backgroundColor: `${badgeColor}1A`,
+                                borderColor: `${badgeColor}55`,
+                              },
+                            ]}
+                          >
+                            <StepSilhouette type={silhouetteType} size={18} color={badgeColor} />
+                          </View>
+                          <View
+                            style={[
+                              styles.timelineConnector,
+                              { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.12)' : colors.border },
+                            ]}
+                          />
+                        </View>
+
+                        <View
+                          style={[
+                            styles.timelineStepCard,
+                            {
+                              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.025)' : colors.surface,
+                              borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : colors.border,
+                            },
+                          ]}
+                        >
+                          <View style={styles.repeatInnerTopRow}>
+                            <View
+                              style={[
+                                styles.timelineTypePill,
+                                {
+                                  backgroundColor: `${badgeColor}1E`,
+                                  borderColor: `${badgeColor}55`,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.timelineTypePillText, { color: badgeColor }]}>{row.label}</Text>
+                            </View>
+                            <Text style={[styles.repeatInnerPrimary, { color: colors.text }]} numberOfLines={2}>
+                              {row.title}
+                            </Text>
+                          </View>
+
+                          {(row.recovery || row.note) ? (
+                            <View style={styles.pageSegmentMeta}>
+                              {row.recovery ? (
+                                <>
+                                  <Ionicons name="time-outline" size={13} color={colors.textSecondary} />
+                                  <Text style={[styles.pageSegmentSubtitle, { color: colors.textSecondary }]}>
+                                    {row.recovery} recovery
+                                  </Text>
+                                </>
+                              ) : null}
+                              {row.recovery && row.note ? (
+                                <View style={[styles.pageSegmentMetaDivider, { backgroundColor: colors.border }]} />
+                              ) : null}
+                              {row.note ? (
+                                <Text style={[styles.pageSegmentSubtitle, styles.pageSegmentNote, { color: colors.textSecondary }]}>
+                                  {row.note}
+                                </Text>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </View>
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </View>
               </View>
             )}
@@ -960,7 +1241,7 @@ export default function WorkoutModal({
 }
 
 function DetailSection({ label, text }: { label: string; text: string }) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   return text ? (
     <>
       <Text style={[styles.sectionLabel, { color: colors.text }]}>{label}</Text>
@@ -970,7 +1251,7 @@ function DetailSection({ label, text }: { label: string; text: string }) {
 }
 
 function SummaryMetric({ label, value, pageLayout = false }: { label: string; value: string; pageLayout?: boolean }) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   return (
     <View style={[styles.summaryMetric, pageLayout && styles.pageSummaryMetric, { backgroundColor: colors.surfaceRaised, borderColor: colors.border }]}>
       <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>{label}</Text>
@@ -994,7 +1275,7 @@ function SegmentGroup({
   fallbackSegments?: string[];
   fallbackLabel: string;
 }) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const rows = segments.length
     ? segments
     : fallbackSegments.map((step, index) => ({
@@ -1048,7 +1329,7 @@ function SegmentGroup({
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   return value ? (
     <View style={styles.stat}>
       <Text style={[styles.statLabel, { color: colors.textSecondary }]}>{label}</Text>
@@ -1101,7 +1382,50 @@ const styles = StyleSheet.create({
   pageSummaryRow: { flexDirection: 'row', gap: 8 },
   pageSummaryMetric: { flex: 1, width: 'auto', minHeight: 54 },
   pageInfoBlock: { gap: 4 },
-  pageSegmentsList: { gap: 6 },
+  pageSegmentsList: { gap: 12 },
+  timelineStepRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 12,
+  },
+  timelineRail: {
+    width: 36,
+    alignItems: 'center',
+    paddingTop: 6,
+  },
+  timelineIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timelineConnector: {
+    width: 2,
+    flex: 1,
+    minHeight: 16,
+    marginTop: 6,
+    borderRadius: 1,
+  },
+  timelineStepCard: {
+    flex: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  timelineTypePill: {
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  timelineTypePillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
   pageSegmentRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 12, borderWidth: 1 },
   pageSegmentBadge: { minWidth: 54, minHeight: 28, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, borderRadius: 8 },
   pageSegmentLabel: { fontSize: 11, fontWeight: '700', textAlign: 'center' },
@@ -1112,6 +1436,89 @@ const styles = StyleSheet.create({
   pageSegmentSubtitle: { fontSize: 11, lineHeight: 14 },
   pageSegmentNote: { flexShrink: 1 },
   pageSectionTitle: { fontSize: 15, fontWeight: '700' },
+  repeatLoopBox: {
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 10,
+  },
+  repeatLoopHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  repeatLoopHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  repeatLoopTitle: {
+    color: '#10B981',
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  repeatCountPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  repeatCountText: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  repeatInnerCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  repeatInnerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  effortBadgePill: {
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.42)',
+  },
+  effortBadgeText: {
+    color: '#34D399',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  restBadgePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(142, 142, 147, 0.14)',
+    borderWidth: 1,
+  },
+  restBadgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  repeatInnerPrimary: {
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    flex: 1,
+  },
+  repeatInnerMeta: {
+    fontSize: 13,
+  },
+  finishOnLastHint: {
+    fontSize: 13,
+    fontWeight: '600',
+    paddingHorizontal: 2,
+  },
   pageActions: { gap: 8 },
   pageActionButton: { marginTop: 0 },
   modalCard: {
