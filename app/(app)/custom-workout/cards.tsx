@@ -727,11 +727,6 @@ export default function CustomWorkoutCards() {
                 {isPreset ? "POPULAR" : isPlan ? "PLAN" : "CUSTOM"}
               </Text>
             </View>
-            {isBenchmark && isBenchmarkAllowed ? (
-              <View style={[styles.benchmarkBadge, isPlan && { backgroundColor: "rgba(245, 158, 11, 0.15)", borderColor: "rgba(245, 158, 11, 0.35)" }]}>
-                <BenchmarkBadgeIcon size={11} color={isPlan ? "#F59E0B" : "#30D158"} />
-              </View>
-            ) : null}
           </View>
 
           <Text style={styles.cardTopMetrics} numberOfLines={1}>
